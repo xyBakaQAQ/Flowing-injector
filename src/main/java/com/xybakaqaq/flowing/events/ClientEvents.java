@@ -1,0 +1,355 @@
+package com.xybakaqaq.flowing.events;
+
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
+
+import org.lwjgl.glfw.GLFW;
+
+import com.mojang.blaze3d.platform.InputConstants;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.math.Axis;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.fog.environment.BlindnessFogEnvironment;
+import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.HumanoidArm;
+import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.RenderBlockScreenEffectEvent;
+import net.neoforged.neoforge.client.event.RenderGuiEvent;
+import net.neoforged.neoforge.client.event.RenderGuiLayerEvent;
+import net.neoforged.neoforge.client.event.RenderHandEvent;
+import net.neoforged.neoforge.client.event.RenderHighlightEvent;
+import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
+import net.neoforged.neoforge.client.event.ScreenEvent;
+import net.neoforged.neoforge.client.event.ViewportEvent;
+import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
+import net.neoforged.neoforge.event.entity.player.AttackEntityEvent;
+
+import com.xybakaqaq.flowing.render.gui.chat.ChatWidget;
+import com.xybakaqaq.flowing.render.gui.keystrokes.KeystrokesWidget;
+import com.xybakaqaq.flowing.render.gui.targethud.TargetHudWidget;
+import com.xybakaqaq.flowing.config.ConfigManager;
+import com.xybakaqaq.flowing.modules.Module;
+import com.xybakaqaq.flowing.modules.ModuleManager;
+import com.xybakaqaq.flowing.modules.impl.combat.AimAssist;
+import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
+import com.xybakaqaq.flowing.modules.impl.player.InventoryHelper;
+import com.xybakaqaq.flowing.modules.impl.render.Animation;
+import com.xybakaqaq.flowing.modules.impl.render.BlockHighlight;
+import com.xybakaqaq.flowing.modules.impl.render.Camera;
+import com.xybakaqaq.flowing.modules.impl.render.Crosshair;
+import com.xybakaqaq.flowing.modules.impl.render.HUD;
+import com.xybakaqaq.flowing.utils.RenderUtils;
+import com.xybakaqaq.flowing.utils.CombatTarget;
+
+public class ClientEvents {
+    private final Set<Module> keysDown = new HashSet<>();
+
+    @SubscribeEvent
+    public void onClientTick(ClientTickEvent.Post event) {
+        ModuleManager.getInstance().onTick();
+        handleBinds();
+        ConfigManager.onTick(); // debounced config flush
+    }
+
+    // Polls module keybinds instead of registering KeyMappings: keybinding
+    // registration is a mod-lifecycle event, long gone when hot-injected.
+    private void handleBinds() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.screen != null) {
+            keysDown.clear();
+            return;
+        }
+        long window = mc.getWindow().getWindow();
+        for (Module module : ModuleManager.getInstance().getModules()) {
+            int key = module.getKey();
+            if (key == GLFW.GLFW_KEY_UNKNOWN) {
+                continue;
+            }
+            boolean down = InputConstants.isKeyDown(window, key);
+            if (down && keysDown.add(module)) {
+                module.onBindPressed();
+            } else if (!down) {
+                keysDown.remove(module);
+            }
+        }
+    }
+
+    @SubscribeEvent
+    public void onAttack(AttackEntityEvent event) {
+        CombatTarget.onAttack(event.getTarget());
+    }
+
+    // Route chat-screen clicks to the draggable HUD widgets
+    @SubscribeEvent
+    public void onMousePress(ScreenEvent.MouseButtonPressed.Pre event) {
+        // InvMove Safe mode: container clicks are blocked while moving
+        if (InvMove.shouldBlockHandledClicks()) {
+            event.setCanceled(true);
+            return;
+        }
+        if (event.getScreen() instanceof ChatScreen) {
+            TargetHudWidget.mouseClicked(event.getMouseX(), event.getMouseY(), event.getButton());
+            ChatWidget.mouseClicked(event.getMouseX(), event.getMouseY(), event.getButton());
+            KeystrokesWidget.mouseClicked(event.getMouseX(), event.getMouseY(), event.getButton());
+        }
+    }
+
+    @SubscribeEvent
+    public void onMouseRelease(ScreenEvent.MouseButtonReleased.Pre event) {
+        if (InvMove.shouldBlockHandledClicks()) {
+            event.setCanceled(true);
+        }
+    }
+
+    @SubscribeEvent
+    public void onMouseDrag(ScreenEvent.MouseDragged.Pre event) {
+        if (InvMove.shouldBlockHandledClicks()) {
+            event.setCanceled(true);
+        }
+    }
+
+    // InventoryHelper: useful/garbage slot highlighting in container screens
+    @SubscribeEvent
+    public void onScreenRender(ScreenEvent.Render.Post event) {
+        if (!(event.getScreen() instanceof AbstractContainerScreen<?> screen)) {
+            return;
+        }
+        Module module = ModuleManager.getInstance().getModule(InventoryHelper.class);
+        if (!(module instanceof InventoryHelper helper) || !module.isEnabled()) {
+            return;
+        }
+        int guiLeft = screen.getGuiLeft();
+        int guiTop = screen.getGuiTop();
+        for (Slot slot : screen.getMenu().slots) {
+            int color = helper.getSlotHighlightColor(slot);
+            if (color != 0) {
+                event.getGuiGraphics().fill(guiLeft + slot.x, guiTop + slot.y,
+                        guiLeft + slot.x + 16, guiTop + slot.y + 16, color);
+            }
+        }
+    }
+
+    // Camera: lower the fire overlay / hide the pumpkin overlay
+    @SubscribeEvent
+    public void onRenderBlockScreenEffect(RenderBlockScreenEffectEvent event) {
+        Module module = ModuleManager.getInstance().getModule(Camera.class);
+        if (!(module instanceof Camera camera) || !module.isEnabled()) {
+            return;
+        }
+        if (event.getOverlayType() == RenderBlockScreenEffectEvent.OverlayType.FIRE && camera.lowFireOverlay()) {
+            // vanilla renders at y -0.3; push it down to -0.55 total
+            event.getPoseStack().translate(0.0F, -0.25F, 0.0F);
+        } else if (event.getOverlayType() == RenderBlockScreenEffectEvent.OverlayType.BLOCK
+                && camera.noPumpkinOverlay()
+                && event.getBlockState().is(Blocks.CARVED_PUMPKIN)) {
+            event.setCanceled(true);
+        }
+    }
+
+    // Camera: remove the blindness fog
+    @SubscribeEvent
+    public void onRenderFog(ViewportEvent.RenderFog event) {
+        Module module = ModuleManager.getInstance().getModule(Camera.class);
+        if (!(module instanceof Camera camera) || !module.isEnabled() || !camera.noBlindness()) {
+            return;
+        }
+        if (event.getEnvironment() instanceof BlindnessFogEnvironment) {
+            event.setFarPlaneDistance(1024.0F);
+        }
+    }
+
+    @SubscribeEvent
+    public void onRenderGui(RenderGuiEvent.Post event) {
+        Minecraft mc = Minecraft.getInstance();
+        boolean chatOpen = mc.screen instanceof ChatScreen;
+
+        Module hud = ModuleManager.getInstance().getModule(HUD.class);
+        if (hud != null && hud.isEnabled()) {
+            ((HUD) hud).render(event.getGuiGraphics());
+        }
+        TargetHudWidget.render(event.getGuiGraphics(), chatOpen);
+        ChatWidget.render(event.getGuiGraphics(), chatOpen);
+        KeystrokesWidget.render(event.getGuiGraphics(), chatOpen);
+        Crosshair.render(event.getGuiGraphics());
+        RenderUtils.renderEsp(event.getGuiGraphics());
+    }
+
+    // Hide the vanilla crosshair layer while the Crosshair module is enabled
+    @SubscribeEvent
+    public void onRenderGuiLayer(RenderGuiLayerEvent.Pre event) {
+        Module module = ModuleManager.getInstance().getModule(Crosshair.class);
+        if (module != null && module.isEnabled() && VanillaGuiLayers.CROSSHAIR.equals(event.getName())) {
+            event.setCanceled(true);
+        }
+    }
+
+    // ---- BlockHighlight ----
+
+    // Hide the vanilla thin block outline while the module is enabled
+    @SubscribeEvent
+    public void onRenderHighlight(RenderHighlightEvent.Block event) {
+        Module module = ModuleManager.getInstance().getModule(BlockHighlight.class);
+        if (module != null && module.isEnabled()) {
+            event.setCanceled(true);
+        }
+    }
+
+    @SubscribeEvent
+    public void onRenderLevel(RenderLevelStageEvent.AfterLevel event) {
+        // ESP boxes are computed here while the world matrices are live
+        RenderUtils.captureEsp(event);
+
+        Minecraft mc = Minecraft.getInstance();
+
+        // Per-frame aim assist (smooth, frame-rate independent)
+        Module aim = ModuleManager.getInstance().getModule(AimAssist.class);
+        if (aim instanceof AimAssist aimAssist && aim.isEnabled()) {
+            aimAssist.onFrame();
+        }
+
+        Module module = ModuleManager.getInstance().getModule(BlockHighlight.class);
+        if (!(module instanceof BlockHighlight highlight) || !module.isEnabled() || mc.level == null) {
+            return;
+        }
+        if (!(mc.hitResult instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK) {
+            return;
+        }
+
+        RenderUtils.drawBlockHighlight(event, hit.getBlockPos(), highlight.color(), highlight.fill(),
+                highlight.throughWalls());
+    }
+
+    // Records the exact FOV (with sprint/zoom modifiers) for ESP projection
+    @SubscribeEvent
+    public void onComputeFov(ViewportEvent.ComputeFov event) {
+        RenderUtils.updateFov(event.getFOV());
+    }
+
+    // ---- Animation (legacy block pose, replicated from Zeroday's ItemInHandRendererMixin) ----
+
+    @SubscribeEvent
+    public void onRenderHand(RenderHandEvent event) {
+        if (event.getHand() != InteractionHand.MAIN_HAND) {
+            return;
+        }
+        Module module = ModuleManager.getInstance().getModule(Animation.class);
+        if (!(module instanceof Animation animation) || !module.isEnabled()) {
+            return;
+        }
+        if (!Animation.blocking() || !animation.isWeapon(event.getItemStack())) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        LocalPlayer player = mc.player;
+        if (player == null || player.isScoping()) {
+            return;
+        }
+
+        HumanoidArm arm = player.getMainArm();
+        boolean right = arm == HumanoidArm.RIGHT;
+        float side = right ? 1.0f : -1.0f;
+
+        // RenderHandEvent fires where Zeroday's mixin injected: cancel vanilla
+        // and draw the item ourselves with the legacy pose
+        event.setCanceled(true);
+        PoseStack pose = event.getPoseStack();
+        pose.pushPose();
+        pose.translate(animation.itemX() * side, animation.itemY(), animation.itemZ());
+        applyMode(pose, animation.mode(), arm, event.getSwingProgress(), event.getEquipProgress(), player);
+        mc.gameRenderer.itemInHandRenderer.renderItem(player, event.getItemStack(),
+                right ? ItemDisplayContext.FIRST_PERSON_RIGHT_HAND : ItemDisplayContext.FIRST_PERSON_LEFT_HAND,
+                pose, event.getMultiBufferSource(), event.getPackedLight());
+        pose.popPose();
+    }
+
+    private static void applyMode(PoseStack poseStack, String mode, HumanoidArm arm, float attack,
+                                  float equipProgress, LocalPlayer player) {
+        float pi = (float) Math.PI;
+        float f1 = Mth.sin(Mth.sqrt(attack) * pi);
+        switch (mode.toLowerCase(Locale.ROOT)) {
+            case "old" -> {
+                poseStack.translate(-0.2f * f1, 0.0f, -0.1f * Mth.sin(attack * pi));
+                applyItemArmTransform(poseStack, arm, 0.0f);
+                applyItemArmAttackTransform(poseStack, arm, attack);
+                baseRotation(poseStack);
+            }
+            case "astra" -> {
+                poseStack.translate(-0.05f, 0.08f, 0.0f);
+                applyItemArmTransform(poseStack, arm, equipProgress / 1.42f);
+                applyItemArmAttackTransform(poseStack, arm, attack);
+                poseStack.mulPose(Axis.YP.rotationDegrees(-f1 * -30.0f));
+                poseStack.mulPose(Axis.YP.rotationDegrees(-f1 * 60.0f));
+                poseStack.mulPose(Axis.ZP.rotationDegrees(-f1 * 32.0f));
+                baseRotation(poseStack);
+            }
+            case "slide" -> {
+                poseStack.translate(-0.05f, 0.08f, 0.0f);
+                applyItemArmTransform(poseStack, arm, equipProgress / 1.42f);
+                applyItemArmAttackTransform(poseStack, arm, attack);
+                poseStack.mulPose(Axis.YP.rotationDegrees(-f1 * -30.0f));
+                baseRotation(poseStack);
+            }
+            case "swank" -> {
+                poseStack.translate(-0.05f, 0.15f, 0.0f);
+                applyItemArmTransform(poseStack, arm, equipProgress / 1.42f);
+                applyItemArmAttackTransform(poseStack, arm, attack);
+                float swankS = Mth.sin(Mth.sqrt(attack));
+                poseStack.mulPose(Axis.YP.rotationDegrees(-swankS * -1.0f));
+                poseStack.mulPose(Axis.YP.rotationDegrees(77.0f));
+                poseStack.mulPose(Axis.ZP.rotationDegrees(-2.0f));
+                poseStack.mulPose(Axis.XP.rotationDegrees(-80.0f));
+            }
+            case "sigma" -> {
+                float sigmaS = Mth.sin(Mth.sqrt(attack) * pi);
+                poseStack.translate(-0.05f, player.isShiftKeyDown() ? 0.08f : 0.15f, -0.1f);
+                applyItemArmTransform(poseStack, arm, 0.0f);
+                applyItemArmAttackTransform(poseStack, arm, attack);
+                poseStack.mulPose(Axis.YP.rotationDegrees(sigmaS * 30.0f));
+                poseStack.mulPose(Axis.XP.rotationDegrees(-sigmaS * 40.0f));
+                baseRotation(poseStack);
+            }
+            default -> {
+                applyItemArmTransform(poseStack, arm, 0.0f);
+                applyItemArmAttackTransform(poseStack, arm, attack);
+                baseRotation(poseStack);
+            }
+        }
+    }
+
+    /** Shared finishing rotation used by most block modes. */
+    private static void baseRotation(PoseStack poseStack) {
+        poseStack.mulPose(Axis.YP.rotationDegrees(77.0f));
+        poseStack.mulPose(Axis.ZP.rotationDegrees(-10.0f));
+        poseStack.mulPose(Axis.XP.rotationDegrees(-80.0f));
+    }
+
+    /** Vanilla ItemInHandRenderer#applyItemArmTransform (inlined, it is private). */
+    private static void applyItemArmTransform(PoseStack poseStack, HumanoidArm hand, float equippedProg) {
+        int i = hand == HumanoidArm.RIGHT ? 1 : -1;
+        poseStack.translate(i * 0.56f, -0.52f + equippedProg * -0.6f, -0.72f);
+    }
+
+    /** Vanilla ItemInHandRenderer#applyItemArmAttackTransform (inlined, it is private). */
+    private static void applyItemArmAttackTransform(PoseStack poseStack, HumanoidArm hand, float swingProgress) {
+        int i = hand == HumanoidArm.RIGHT ? 1 : -1;
+        float f = Mth.sin(swingProgress * swingProgress * (float) Math.PI);
+        poseStack.mulPose(Axis.YP.rotationDegrees(i * (45.0f + f * -20.0f)));
+        float f1 = Mth.sin(Mth.sqrt(swingProgress) * (float) Math.PI);
+        poseStack.mulPose(Axis.ZP.rotationDegrees(i * f1 * -20.0f));
+        poseStack.mulPose(Axis.XP.rotationDegrees(f1 * -80.0f));
+        poseStack.mulPose(Axis.YP.rotationDegrees(i * -45.0f));
+    }
+}
