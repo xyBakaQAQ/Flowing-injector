@@ -1,0 +1,145 @@
+package com.xybakaqaq.flowing.utils.rotations;
+
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.function.Function;
+import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.ClientInput;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Input;
+import net.minecraft.world.phys.Vec2;
+
+/** Client callbacks for schema-preserving hot patches; vanilla only sees JDK Function. */
+public final class RuntimeRotationHooks {
+    private static final String PLAYER = "net.minecraft.client.player.LocalPlayer";
+    private static final String RENDERER = "net.minecraft.client.renderer.GameRenderer";
+    private static final ThreadLocal<Deque<Snapshot>> MOTION = ThreadLocal.withInitial(ArrayDeque::new);
+    private static final ThreadLocal<Deque<Snapshot>> PICK = ThreadLocal.withInitial(ArrayDeque::new);
+
+    private RuntimeRotationHooks() {}
+
+    public static void install() {
+        bind(PLAYER, "preTick", RuntimeRotationHooks::preTick);
+        bind(PLAYER, "postTick", RuntimeRotationHooks::postTick);
+        bind(PLAYER, "preAiStep", value -> aiStep(value, true));
+        bind(PLAYER, "postAiStep", value -> aiStep(value, false));
+        bind(RENDERER, "prePick", RuntimeRotationHooks::prePick);
+        bind(RENDERER, "postPick", RuntimeRotationHooks::postPick);
+        bind("net.minecraft.client.player.KeyboardInput", "correctMovementInput", RuntimeRotationHooks::correctInput);
+        System.getProperties().put("flowing.callback.inventoryInput", (Function<Object, Object>) value -> {
+            ClientInput input = (ClientInput) value;
+            return InvMove.correctInput(input, input.getMoveVector());
+        });
+    }
+
+    private static void bind(String type, String method, Function<Object, Object> callback) {
+        System.getProperties().put("flowing.callback." + type + "." + method, callback);
+    }
+
+    private static Object preTick(Object value) {
+        LocalPlayer player = (LocalPlayer) value;
+        Rotation rotation = RotationManager.getSentRotation();
+        Snapshot saved = new Snapshot(player, rotation != null);
+        MOTION.get().push(saved);
+        if (saved.active) setRotation(player, rotation);
+        return false;
+    }
+
+    private static Object postTick(Object value) {
+        Deque<Snapshot> stack = MOTION.get();
+        if (!stack.isEmpty()) {
+            Snapshot saved = stack.pop();
+            if (saved.active) saved.restore(false);
+        }
+        return false;
+    }
+
+    private static Object aiStep(Object value, boolean before) {
+        Snapshot saved = MOTION.get().peek();
+        if (saved != null && saved.active && RotationManager.getActiveMovementFix() == MovementFix.OFF) {
+            if (before) saved.restore(false);
+            else {
+                Rotation rotation = RotationManager.getSentRotation();
+                if (rotation != null) setRotation((Entity) value, rotation);
+            }
+        }
+        return false;
+    }
+
+    private static Object correctInput(Object value) {
+        ClientInput input = (ClientInput) value;
+        Snapshot saved = MOTION.get().peek();
+        Rotation rotation = RotationManager.getSentRotation();
+        if (saved == null || !saved.active || rotation == null
+                || RotationManager.getActiveMovementFix() != MovementFix.SILENT) {
+            return InvMove.correctInput(input, input.getMoveVector());
+        }
+        Input keys = input.keyPresses;
+        int forward = (keys.forward() ? 1 : 0) - (keys.backward() ? 1 : 0);
+        int sideways = (keys.left() ? 1 : 0) - (keys.right() ? 1 : 0);
+        float angle = Mth.wrapDegrees(saved.yaw - rotation.yaw()) * Mth.DEG_TO_RAD;
+        float sin = Mth.sin(angle);
+        float cos = Mth.cos(angle);
+        int x = Math.round(sideways * cos - forward * sin);
+        int z = Math.round(forward * cos + sideways * sin);
+        input.keyPresses = new Input(z > 0, z < 0, x > 0, x < 0, keys.jump(), keys.shift(), keys.sprint());
+        return InvMove.correctInput(input, new Vec2(Integer.signum(x), Integer.signum(z)).normalized());
+    }
+
+    private static Object prePick(Object value) {
+        Entity camera = Minecraft.getInstance().getCameraEntity();
+        Rotation rotation = RotationManager.getSentRotation();
+        boolean active = rotation != null && camera != null && camera == Minecraft.getInstance().player;
+        Snapshot saved = new Snapshot(camera, active);
+        PICK.get().push(saved);
+        if (active) {
+            Rotation previous = RotationManager.getPrevAnimationRotation();
+            if (previous == null) previous = rotation;
+            setRotation(camera, rotation);
+            camera.yRotO = previous.yaw();
+            camera.xRotO = previous.pitch();
+        }
+        return false;
+    }
+
+    private static Object postPick(Object value) {
+        Deque<Snapshot> stack = PICK.get();
+        if (!stack.isEmpty()) {
+            Snapshot saved = stack.pop();
+            if (saved.active) saved.restore(true);
+        }
+        return false;
+    }
+
+    private static void setRotation(Entity entity, Rotation rotation) {
+        entity.setYRot(rotation.yaw());
+        entity.setXRot(rotation.pitch());
+    }
+
+    private static final class Snapshot {
+        final Entity entity;
+        final boolean active;
+        final float yaw, pitch, yawO, pitchO;
+
+        Snapshot(Entity entity, boolean active) {
+            this.entity = entity;
+            this.active = active;
+            yaw = entity != null ? entity.getYRot() : 0;
+            pitch = entity != null ? entity.getXRot() : 0;
+            yawO = entity != null ? entity.yRotO : 0;
+            pitchO = entity != null ? entity.xRotO : 0;
+        }
+
+        void restore(boolean previous) {
+            entity.setYRot(yaw);
+            entity.setXRot(pitch);
+            if (previous) {
+                entity.yRotO = yawO;
+                entity.xRotO = pitchO;
+            }
+        }
+    }
+}

@@ -46,6 +46,10 @@ public final class ConfigManager {
     private ConfigManager() {
     }
 
+    public static boolean isLoading() {
+        return loading;
+    }
+
     /** Applies a stored position when its component registers. Called from DragState's constructor. */
     public static void onComponentRegistered(String name, DragState drag) {
         double[] pending = pendingComponents.get(name);

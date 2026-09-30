@@ -4,6 +4,9 @@ import java.util.concurrent.ThreadLocalRandom;
 
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.animal.Animal;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.player.Player;
 
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
@@ -20,6 +23,9 @@ public class Trigger extends Module {
     private final NumberSetting maxCps = addSetting(new NumberSetting("MaxCPS", 12, 1, 20, 1));
     // 1.9+ cooldown: only swing when the attack strength bar is fully charged
     private final BooleanSetting perfectAttack = addSetting(new BooleanSetting("PerfectAttack", true));
+    private final BooleanSetting players = addSetting(new BooleanSetting("Players", true));
+    private final BooleanSetting hostiles = addSetting(new BooleanSetting("Hostiles", true));
+    private final BooleanSetting animals = addSetting(new BooleanSetting("Animals", false));
 
     private long nextAttack;
 
@@ -28,12 +34,21 @@ public class Trigger extends Module {
     }
 
     @Override
+    public boolean runsBeforeTick() {
+        return true; // attack packets must precede the movement packet (Grim "Post")
+    }
+
+    @Override
     public void onTick() {
         if (mc.player == null || mc.level == null || mc.screen != null || mc.gameMode == null) {
             return;
         }
+        // Vanilla startAttack refuses to attack while eating/drawing a bow/etc.
+        if (mc.player.isHandsBusy()) {
+            return;
+        }
         LivingEntity target = TargetUtils.getCrosshairTarget();
-        if (target == null) {
+        if (target == null || !acceptsType(target)) {
             return;
         }
         if (perfectAttack.isEnabled() && mc.player.getAttackStrengthScale(0.5f) < 1.0f) {
@@ -46,6 +61,20 @@ public class Trigger extends Module {
         mc.gameMode.attack(mc.player, target);
         mc.player.swing(InteractionHand.MAIN_HAND);
         nextAttack = now + randomDelay();
+    }
+
+    /** Unclassified entities (villagers, golems, ...) are never attacked. */
+    private boolean acceptsType(LivingEntity entity) {
+        if (entity instanceof Player) {
+            return players.isEnabled();
+        }
+        if (entity instanceof Enemy) {
+            return hostiles.isEnabled();
+        }
+        if (entity instanceof Animal) {
+            return animals.isEnabled();
+        }
+        return false;
     }
 
     private long randomDelay() {

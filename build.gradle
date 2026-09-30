@@ -337,26 +337,7 @@ sourceSets {
         java.srcDir 'src/agent/java'
         compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
     }
-    // Link bridge woven into vanilla bytecode: java.base only, no Minecraft deps
-    bridge {
-        java.srcDir 'src/bridge/java'
-    }
 }
-
-// The client compiles against the bridge class but does NOT package it (the
-// canonical copy is appended to the bootstrap loader from flowing-bridge.jar).
-sourceSets.main.compileClasspath += sourceSets.bridge.output
-
-// Tiny bridge jar appended to the bootstrap class loader search at attach time.
-def bridgeJar = tasks.register('bridgeJar', Jar) {
-    group = 'build'
-    description = 'Builds build/native/flowing-bridge.jar, the bootstrap link bridge for patched vanilla code'
-    archiveBaseName = 'flowing-bridge'
-    archiveVersion = ''
-    destinationDirectory = layout.buildDirectory.dir('native')
-    from sourceSets.bridge.output
-}
-buildNative.configure { dependsOn bridgeJar }
 
 // The agent jar carries the whole client (main classes + agent entry point);
 // flowing.dll loads it with the game's class loader as parent.

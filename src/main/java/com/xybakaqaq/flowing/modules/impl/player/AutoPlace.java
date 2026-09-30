@@ -38,6 +38,11 @@ public class AutoPlace extends Module {
         super("AutoPlace", "Automatically places blocks on new faces", Category.PLAYER);
     }
 
+    @Override
+    public boolean runsBeforeTick() {
+        return true; // place packets must precede the movement packet (Grim "Post")
+    }
+
     private static Method findStartUseItem() {
         try {
             Method method = Minecraft.class.getDeclaredMethod("startUseItem");
@@ -61,6 +66,10 @@ public class AutoPlace extends Module {
 
     @Override
     public void onTick() {
+        if (Scaffold.isActive()) {
+            resetPlacementTarget();
+            return;
+        }
         if (mc.player == null || mc.level == null || mc.screen != null || mc.gameMode == null) {
             resetPlacementTarget();
             return;

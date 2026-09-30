@@ -1,13 +1,23 @@
 package com.xybakaqaq.flowing.modules.impl.movement;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.util.HashMap;
 import java.util.Map;
 
 import net.minecraft.client.KeyMapping;
+import net.minecraft.client.player.ClientInput;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ServerboundContainerButtonClickPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClosePacket;
+import net.minecraft.network.protocol.game.ServerboundContainerSlotStateChangedPacket;
+import net.minecraft.network.protocol.game.ServerboundSetCreativeModeSlotPacket;
+import net.minecraft.world.entity.player.Input;
+import net.minecraft.world.phys.Vec2;
+
+import net.neoforged.neoforge.client.settings.IKeyConflictContext;
+import net.neoforged.neoforge.client.settings.KeyConflictContext;
 
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
@@ -15,12 +25,14 @@ import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.utils.MoveUtil;
+import com.xybakaqaq.flowing.utils.DeferredActionQueue;
+import com.xybakaqaq.flowing.network.PacketInterceptor;
 
 /**
  * InvMove: keeps walking while inventory/container screens are open by pushing
  * the physical key state into the movement mappings. Ported from the Fabric
- * Flowing. StopOnAction buffers container click packets while moving and
- * replays them on stop (via the ConnectionPatch send interception).
+ * Flowing. StopOnAction pauses input for a tick before replaying container
+ * actions, including close packets, in their original order.
  */
 public class InvMove extends Module {
     private final ModeSetting mode = addSetting(new ModeSetting("Mode", "Normal", "Normal", "Safe", "StopOnAction"));
@@ -28,11 +40,16 @@ public class InvMove extends Module {
     private final BooleanSetting passthroughSneak = addSetting(new BooleanSetting("PassthroughSneak", false));
     private final BooleanSetting disableSprint = addSetting(new BooleanSetting("DisableSprint", true));
 
-    private final List<ServerboundContainerClickPacket> packetBuffer = new ArrayList<>();
+    private final DeferredActionQueue<Packet<?>> packetBuffer = new DeferredActionQueue<>();
+    private LocalPlayer packetOwner;
+    private boolean pausedInput;
     private Map<KeyMapping, Integer> movementKeys = Map.of();
+    // NeoForge gates KeyMapping.isDown() on the key's conflict context, and
+    // movement keys default to IN_GAME (inactive with a screen open) — while
+    // this module is on they are switched to UNIVERSAL so our forced key
+    // states actually reach KeyboardInput.
+    private final Map<KeyMapping, IKeyConflictContext> originalContexts = new HashMap<>();
     private boolean trackedInputs;
-    private boolean wasMoving;
-    private boolean bufferPackets;
 
     public InvMove() {
         super("InvMove", "Move while inventory screens are open", Category.MOVEMENT);
@@ -41,19 +58,37 @@ public class InvMove extends Module {
     @Override
     protected void onEnable() {
         trackedInputs = false;
-        wasMoving = false;
-        bufferPackets = false;
-        packetBuffer.clear();
+        if (mc.player == null || mc.player != packetOwner || mc.getConnection() == null) {
+            packetBuffer.clear();
+            packetOwner = null;
+            pausedInput = false;
+        }
         movementKeys = MoveUtil.createMovementKeyMap(mc);
+        applyUniversalContexts();
+    }
+
+    private void applyUniversalContexts() {
+        if (!originalContexts.isEmpty()) {
+            return;
+        }
+        for (KeyMapping mapping : movementKeys.keySet()) {
+            originalContexts.put(mapping, mapping.getKeyConflictContext());
+            mapping.setKeyConflictContext(KeyConflictContext.UNIVERSAL);
+        }
     }
 
     @Override
     protected void onDisable() {
         MoveUtil.restoreMovementKeys(mc, movementKeys);
-        replayPacketBuffer();
         trackedInputs = false;
-        wasMoving = false;
-        bufferPackets = false;
+        // Pending close/click actions still drain through a paused tick after disabling.
+        originalContexts.forEach(KeyMapping::setKeyConflictContext);
+        originalContexts.clear();
+    }
+
+    @Override
+    public boolean runsBeforeTick() {
+        return true;
     }
 
     @Override
@@ -67,6 +102,7 @@ public class InvMove extends Module {
             if (movementKeys.isEmpty()) {
                 return;
             }
+            applyUniversalContexts();
         }
         if (!MoveUtil.shouldHandleScreen(mc.screen, inventoryOnly.isEnabled())) {
             resetState();
@@ -81,65 +117,19 @@ public class InvMove extends Module {
             mc.player.setSprinting(false);
         }
 
-        boolean moving = MoveUtil.isMoving(mc, movementKeys, passthroughSneak.isEnabled());
-        boolean handledScreen = MoveUtil.shouldAffectHandledScreen(mc.screen, inventoryOnly.isEnabled());
-
-        if (mode.is("StopOnAction")) {
-            // Buffer container clicks while moving, replay them on stop
-            bufferPackets = moving && handledScreen;
-            if (!moving && wasMoving) {
-                replayPacketBuffer();
-            }
-        } else {
-            bufferPackets = false;
-            if (moving && !wasMoving) {
-                // Safe: close any container; Normal: only the player's own inventory
-                if (mode.is("Safe") ? handledScreen : MoveUtil.isPlayerInventoryScreen(mc.screen)) {
-                    sendCloseScreen();
-                }
-            }
-            if (!packetBuffer.isEmpty()) {
-                replayPacketBuffer();
-            }
-        }
-        wasMoving = moving;
-    }
-
-    private void sendCloseScreen() {
-        if (mc.getConnection() == null || !(mc.screen instanceof AbstractContainerScreen<?> screen)) {
-            return;
-        }
-        mc.getConnection().send(new ServerboundContainerClosePacket(screen.getMenu().containerId));
+        // Do not send an artificial CLOSE_WINDOW while input is already moving.
     }
 
     private void resetState() {
         if (trackedInputs) {
             MoveUtil.restoreMovementKeys(mc, movementKeys);
         }
-        if (!bufferPackets && !packetBuffer.isEmpty()) {
-            replayPacketBuffer();
-        }
         trackedInputs = false;
-        wasMoving = false;
-        bufferPackets = false;
-    }
-
-    private void replayPacketBuffer() {
-        if (packetBuffer.isEmpty()) {
-            return;
-        }
-        if (mc.getConnection() == null) {
+        if (mc.player == null || mc.getConnection() == null || mc.player != packetOwner) {
             packetBuffer.clear();
-            return;
+            packetOwner = null;
+            pausedInput = false;
         }
-        List<ServerboundContainerClickPacket> replay = new ArrayList<>(packetBuffer);
-        packetBuffer.clear();
-        boolean previous = bufferPackets;
-        bufferPackets = false; // let the replayed packets pass the interception
-        for (ServerboundContainerClickPacket packet : replay) {
-            mc.getConnection().send(packet);
-        }
-        bufferPackets = previous && MoveUtil.shouldAffectHandledScreen(mc.screen, inventoryOnly.isEnabled());
     }
 
     private static InvMove get() {
@@ -167,20 +157,70 @@ public class InvMove extends Module {
                 && module.movingInHandledScreen();
     }
 
-    /** StopOnAction: container click packets are buffered while moving. */
-    public static boolean shouldBufferClickSlotPacket() {
+    /** Container actions must wait until the server has received a paused input tick. */
+    public static boolean interceptContainerPacket(Packet<?> packet) {
         InvMove module = get();
-        return module != null && module.isEnabled()
-                && module.mode.is("StopOnAction")
-                && module.bufferPackets
-                && MoveUtil.shouldAffectHandledScreen(module.mc.screen, module.inventoryOnly.isEnabled());
+        if (module == null || mc.player == null || mc.getConnection() == null || !isContainerAction(packet)) return false;
+        if (module.packetOwner != null && module.packetOwner != mc.player) {
+            module.packetBuffer.clear();
+            module.packetOwner = null;
+            module.pausedInput = false;
+        }
+        boolean pending = module.packetBuffer.hasActions();
+        if (!module.isEnabled() && !pending) return false;
+        // Close while moving is invalid in all modes. StopOnAction also pauses for clicks.
+        boolean protectedAction = pending || packet instanceof ServerboundContainerClosePacket || module.mode.is("StopOnAction");
+        boolean activeInput = !mc.player.input.keyPresses.equals(Input.EMPTY)
+                || mc.player.isSprinting() || mc.player.isShiftKeyDown();
+        if (!protectedAction || (!activeInput && !pending)) return false;
+        module.packetOwner = mc.player;
+        module.packetBuffer.add(packet);
+        return true;
     }
 
-    /** Called by the packet interceptor for each swallowed container click. */
-    public static void bufferPacket(ServerboundContainerClickPacket packet) {
+    private static boolean isContainerAction(Packet<?> packet) {
+        return packet instanceof ServerboundContainerClickPacket
+                || packet instanceof ServerboundContainerClosePacket
+                || packet instanceof ServerboundContainerButtonClickPacket
+                || packet instanceof ServerboundContainerSlotStateChangedPacket
+                || packet instanceof ServerboundSetCreativeModeSlotPacket;
+    }
+
+    /** Called after keyboard polling/rotation correction, before vanilla travels and sends input. */
+    public static Vec2 correctInput(ClientInput input, Vec2 movement) {
         InvMove module = get();
-        if (module != null) {
-            module.packetBuffer.add(packet);
+        if (module == null) return movement;
+        if (mc.player == null || mc.player != module.packetOwner || mc.getConnection() == null) {
+            module.packetBuffer.clear();
+            module.packetOwner = null;
+            module.pausedInput = false;
+        } else if (module.packetBuffer.beginPause()) {
+            module.pausedInput = true;
+            input.keyPresses = Input.EMPTY;
+            mc.player.setSprinting(false);
+            return Vec2.ZERO;
         }
+        return movement;
+    }
+
+    /** Runs at ClientTick.Post, after vanilla sent the empty input and stopped sprinting. */
+    public static void flushPausedActions() {
+        InvMove module = get();
+        if (module == null || !module.pausedInput) return;
+        module.pausedInput = false;
+        if (mc.player == null || mc.player != module.packetOwner || mc.getConnection() == null) {
+            module.packetBuffer.clear();
+            module.packetOwner = null;
+            return;
+        }
+        if (!mc.player.input.keyPresses.equals(Input.EMPTY) || mc.player.isSprinting() || mc.player.isShiftKeyDown()) return;
+        for (Packet<?> packet : module.packetBuffer.finishPause()) PacketInterceptor.sendSilently(packet);
+        if (!module.packetBuffer.hasActions()) module.packetOwner = null;
+    }
+
+    public static boolean shouldDisableSprint() {
+        InvMove module = get();
+        return module != null && (module.pausedInput || (module.isEnabled() && module.disableSprint.isEnabled()
+                && MoveUtil.shouldAffectHandledScreen(mc.screen, module.inventoryOnly.isEnabled())));
     }
 }

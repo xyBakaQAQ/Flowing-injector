@@ -40,7 +40,11 @@ repo/
 !**/src/**/repo/
 
 ### Downloaded build tools ###
-tools/
+tools/vswhere.exe
+
+### Runtime logs ###
+logs/
+flowing-agent.log
 
 ### Reverse-engineering scratch (NetEase dumps, IDA dbs, reference clones) ###
 tmp/

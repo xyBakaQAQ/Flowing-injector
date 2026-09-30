@@ -13,6 +13,16 @@ public abstract class Setting<T> {
     private final String name;
     private T value;
     private BooleanSupplier visible = () -> true;
+    private String group = "";
+
+    public Setting<T> inGroup(String group) {
+        this.group = group;
+        return this;
+    }
+
+    public String getGroup() {
+        return group;
+    }
 
     protected Setting(String name, T defaultValue) {
         this.name = name;

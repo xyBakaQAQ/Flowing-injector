@@ -31,6 +31,7 @@ import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.client.event.RenderGuiLayerEvent;
 import net.neoforged.neoforge.client.event.RenderHandEvent;
 import net.neoforged.neoforge.client.event.RenderHighlightEvent;
+import net.neoforged.neoforge.client.event.RenderPlayerEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
 import net.neoforged.neoforge.client.event.ViewportEvent;
@@ -51,17 +52,50 @@ import com.xybakaqaq.flowing.modules.impl.render.BlockHighlight;
 import com.xybakaqaq.flowing.modules.impl.render.Camera;
 import com.xybakaqaq.flowing.modules.impl.render.Crosshair;
 import com.xybakaqaq.flowing.modules.impl.render.HUD;
+import com.xybakaqaq.flowing.modules.impl.render.ClickGUI;
 import com.xybakaqaq.flowing.utils.RenderUtils;
 import com.xybakaqaq.flowing.utils.CombatTarget;
+import com.xybakaqaq.flowing.utils.rotations.RotationManager;
+import com.xybakaqaq.flowing.utils.rotations.Rotation;
 
 public class ClientEvents {
     private final Set<Module> keysDown = new HashSet<>();
 
     @SubscribeEvent
+    public void onRenderPlayer(RenderPlayerEvent.Pre event) {
+        LocalPlayer player = Minecraft.getInstance().player;
+        var state = event.getRenderState();
+        Rotation rotation = RotationManager.getAnimationRotation();
+        if (player == null || state.id != player.getId() || rotation == null) {
+            return;
+        }
+        Rotation previous = RotationManager.getPrevAnimationRotation();
+        if (previous == null) {
+            previous = rotation;
+        }
+        float partialTick = event.getPartialTick();
+        float headYaw = Mth.rotLerp(partialTick, previous.yaw(), rotation.yaw());
+        state.bodyRot = headYaw;
+        state.yRot = 0.0f;
+        float pitch = Mth.lerp(partialTick, previous.pitch(), rotation.pitch());
+        state.xRot = state.isUpsideDown ? -pitch : pitch;
+    }
+
+    @SubscribeEvent
     public void onClientTick(ClientTickEvent.Post event) {
         ModuleManager.getInstance().onTick();
+        InvMove.flushPausedActions();
         handleBinds();
+        RotationManager.tick(); // advance + emit silent rotations after module ticks
         ConfigManager.onTick(); // debounced config flush
+    }
+
+    // Pre-tick: attack/place packets must precede this tick's movement packet
+    // (Grim "Post" check), like vanilla's queued mouse clicks.
+    @SubscribeEvent
+    public void onClientTickPre(ClientTickEvent.Pre event) {
+        ModuleManager.getInstance().onPreTick();
+        RotationManager.prepareMovementInput();
     }
 
     // Polls module keybinds instead of registering KeyMappings: keybinding
@@ -73,9 +107,11 @@ public class ClientEvents {
             return;
         }
         long window = mc.getWindow().getWindow();
+        Module clickGui = ModuleManager.getInstance().getModule(ClickGUI.class);
         for (Module module : ModuleManager.getInstance().getModules()) {
             int key = module.getKey();
-            if (key == GLFW.GLFW_KEY_UNKNOWN) {
+            if (key == GLFW.GLFW_KEY_UNKNOWN || module == clickGui
+                    || (clickGui != null && key == clickGui.getKey())) {
                 continue;
             }
             boolean down = InputConstants.isKeyDown(window, key);

@@ -6,6 +6,8 @@ import java.util.List;
 
 import com.xybakaqaq.flowing.modules.impl.combat.AimAssist;
 import com.xybakaqaq.flowing.modules.impl.combat.AntiBots;
+import com.xybakaqaq.flowing.modules.impl.combat.KillAura;
+import com.xybakaqaq.flowing.modules.impl.combat.Teams;
 import com.xybakaqaq.flowing.modules.impl.combat.Trigger;
 import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
 import com.xybakaqaq.flowing.modules.impl.movement.Sprint;
@@ -13,6 +15,7 @@ import com.xybakaqaq.flowing.modules.impl.player.AutoPlace;
 import com.xybakaqaq.flowing.modules.impl.player.AutoTool;
 import com.xybakaqaq.flowing.modules.impl.player.Eagle;
 import com.xybakaqaq.flowing.modules.impl.player.InventoryHelper;
+import com.xybakaqaq.flowing.modules.impl.player.Scaffold;
 import com.xybakaqaq.flowing.modules.impl.render.Animation;
 import com.xybakaqaq.flowing.modules.impl.render.BlockHighlight;
 import com.xybakaqaq.flowing.modules.impl.render.Camera;
@@ -45,7 +48,10 @@ public class ModuleManager {
         register(new AntiBots());
         register(new Trigger());
         register(new AimAssist());
+        register(new Teams());
+        register(new KillAura());
         register(new InvMove());
+        register(new Scaffold());
         register(new AutoPlace());
         register(new AutoTool());
         register(new Eagle());
@@ -85,7 +91,16 @@ public class ModuleManager {
 
     public void onTick() {
         for (Module module : modules) {
-            if (module.isEnabled()) {
+            if (module.isEnabled() && !module.runsBeforeTick()) {
+                module.onTick();
+            }
+        }
+    }
+
+    /** Ticks modules that must run before the movement packet is sent. */
+    public void onPreTick() {
+        for (Module module : modules) {
+            if (module.isEnabled() && module.runsBeforeTick()) {
                 module.onTick();
             }
         }

@@ -10,6 +10,7 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 
 import com.xybakaqaq.flowing.modules.impl.combat.AntiBots;
+import com.xybakaqaq.flowing.modules.impl.combat.Teams;
 
 /**
  * Shared target filtering and selection for combat modules: validity checks
@@ -32,7 +33,7 @@ public final class TargetUtils {
         if (entity instanceof Player player && (player.isSpectator() || player.isCreative())) {
             return false;
         }
-        return !AntiBots.isBot(entity);
+        return !AntiBots.isBot(entity) && !Teams.isTeammate(entity);
     }
 
     /** @return valid living targets within {@code range}, sorted nearest-first. */

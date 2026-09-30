@@ -5,8 +5,7 @@ import java.lang.instrument.Instrumentation;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.Map;
-import java.util.Set;
-import java.util.jar.JarFile;
+import com.xybakaqaq.flowing.utils.FileLogger;
 
 /**
  * Java-agent entry point of flowing-agent.jar. Runs on a JVM-owned thread
@@ -43,7 +42,6 @@ public final class PatchAgent {
             inst.addTransformer(new FlowingTransformer(), true);
             transformerInstalled = true;
         }
-        appendBridge(inst);
     }
 
     /** @return the Instrumentation stashed at attach, or null when not attached. */
@@ -52,63 +50,32 @@ public final class PatchAgent {
         return inst instanceof Instrumentation ? (Instrumentation) inst : null;
     }
 
-    private static volatile boolean bridgeReady;
-
-    /** @return whether the bootstrap link bridge is ready for callback patches. */
-    public static boolean isBridgeReady() {
-        return bridgeReady;
-    }
-
-    // Appends flowing-bridge.jar to the bootstrap loader search and grants the
-    // minecraft module a reads-edge to it: woven vanilla bytecode calls the
-    // bridge directly, and named modules cannot link against unnamed-module
-    // classes (bootstrap) without that edge. In classpath (dev) runtimes the
-    // game is unnamed itself and reads everything anyway.
-    private static void appendBridge(Instrumentation inst) {
-        if (bridgeReady) {
-            return;
-        }
-        try {
-            File bridge = new File(jarFile().getParentFile(), "flowing-bridge.jar");
-            if (!bridge.isFile()) {
-                System.err.println("[flowing-agent] flowing-bridge.jar missing, packet interception disabled");
-                return;
-            }
-            inst.appendToBootstrapClassLoaderSearch(new JarFile(bridge));
-            Module bridgeModule = Class.forName("com.xybakaqaq.flowing.bridge.PacketHooks").getModule();
-            ModuleLayer.boot().findModule("minecraft").ifPresent(minecraft -> {
-                if (!minecraft.canRead(bridgeModule)) {
-                    try {
-                        inst.redefineModule(minecraft, Set.of(bridgeModule), Map.of(), Map.of(), Set.of(), Map.of());
-                    } catch (Throwable t) {
-                        throw new IllegalStateException("redefineModule failed", t);
-                    }
-                }
-            });
-            bridgeReady = true;
-        } catch (Throwable t) {
-            System.err.println("[flowing-agent] bridge setup failed: " + t);
-        }
-    }
-
     // ---- client bootstrap (module system) ----
 
     private static void startClient(String args) {
         try {
             ClassLoader gameLoader = findGameClassLoader();
             if (gameLoader == null) {
-                System.err.println("[flowing-agent] no game class loader found, modules not started");
+                FileLogger.INSTANCE.warn("no game class loader found, modules not started");
                 return;
             }
             File jarFile = jarFile();
-            URL[] urls = {jarFile.toURI().toURL()};
+            // Load the client from a private copy: if the agent jar is rebuilt
+            // (replaced on disk) while the game is running, the live ZipFile
+            // would read stale offsets and fail with "invalid LOC header" when
+            // lazily loading classes.
+            File runtimeCopy = File.createTempFile("flowing-agent-", ".jar");
+            runtimeCopy.deleteOnExit();
+            java.nio.file.Files.copy(jarFile.toPath(), runtimeCopy.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            URL[] urls = {runtimeCopy.toURI().toURL()};
             // NOTE: never closed on purpose — the client keeps loading classes
             // lazily (event handlers, modules) for the rest of the game's life.
             URLClassLoader agentLoader = new URLClassLoader(urls, gameLoader);
             Class<?> agentMain = agentLoader.loadClass("com.xybakaqaq.flowing.agent.AgentMain");
             agentMain.getMethod("onAttach", String.class).invoke(null, args != null ? args : "");
         } catch (Throwable t) {
-            System.err.println("[flowing-agent] failed to start client: " + t);
+            FileLogger.INSTANCE.error("failed to start client", t);
         }
     }
 

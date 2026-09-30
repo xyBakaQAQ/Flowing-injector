@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -59,6 +60,7 @@ public class ClickGuiScreen extends UiScreen {
     private Module binding;
 
     private static final Set<ColorSetting> OPEN_COLORS = new HashSet<>();
+    private static final Map<Module, Set<String>> OPEN_GROUPS = new java.util.HashMap<>();
 
     public ClickGuiScreen() {
         super(Component.literal("ClickGUI"));
@@ -100,8 +102,20 @@ public class ClickGuiScreen extends UiScreen {
             for (Module module : modules) {
                 panel.add(new ModuleRow(module));
                 if (EXPANDED.contains(module)) {
+                    Map<String, List<Setting<?>>> groups = new LinkedHashMap<>();
                     for (Setting<?> setting : module.getSettings()) {
                         if (setting.isVisible()) {
+                            groups.computeIfAbsent(setting.getGroup(), key -> new ArrayList<>()).add(setting);
+                        }
+                    }
+                    for (var group : groups.entrySet()) {
+                        if (!group.getKey().isEmpty()) {
+                            panel.add(new GroupRow(module, group.getKey()));
+                            if (!OPEN_GROUPS.getOrDefault(module, Set.of()).contains(group.getKey())) {
+                                continue;
+                            }
+                        }
+                        for (Setting<?> setting : group.getValue()) {
                             panel.add(rowFor(setting));
                             if (setting instanceof ColorSetting colorSetting && OPEN_COLORS.contains(colorSetting)) {
                                 panel.add(new ColorPickerRow(colorSetting));
@@ -195,6 +209,7 @@ public class ClickGuiScreen extends UiScreen {
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
         if (activeSlider != null) {
             activeSlider = null;
+            rebuild();
             return true;
         }
         if (activeColor != null) {
@@ -216,6 +231,10 @@ public class ClickGuiScreen extends UiScreen {
             return true;
         }
         return super.keyPressed(keyCode, scanCode, modifiers);
+    }
+
+    public boolean isBindingKey() {
+        return binding != null;
     }
 
     // ---------- rows ----------
@@ -289,6 +308,37 @@ public class ClickGuiScreen extends UiScreen {
         }
     }
 
+    private final class GroupRow extends Row {
+        private final Module module;
+        private final String group;
+
+        GroupRow(Module module, String group) {
+            super(ROW_H);
+            this.module = module;
+            this.group = group;
+        }
+
+        @Override
+        protected void drawSelf(GuiGraphics g) {
+            drawHover(g);
+            boolean open = OPEN_GROUPS.getOrDefault(module, Set.of()).contains(group);
+            drawText(g, (open ? "- " : "+ ") + group, x + 6, y, h, TEXT_COLOR);
+        }
+
+        @Override
+        protected boolean onClick(double mouseX, double mouseY, int button) {
+            if (button != 0) {
+                return false;
+            }
+            Set<String> open = OPEN_GROUPS.computeIfAbsent(module, key -> new HashSet<>());
+            if (!open.remove(group)) {
+                open.add(group);
+            }
+            rebuild();
+            return true;
+        }
+    }
+
     private final class BooleanRow extends Row {
         private final BooleanSetting setting;
 
@@ -311,6 +361,7 @@ public class ClickGuiScreen extends UiScreen {
                 return false;
             }
             setting.toggle();
+            rebuild();
             return true;
         }
     }
@@ -336,6 +387,7 @@ public class ClickGuiScreen extends UiScreen {
                 return false;
             }
             setting.cycle();
+            rebuild();
             return true;
         }
     }

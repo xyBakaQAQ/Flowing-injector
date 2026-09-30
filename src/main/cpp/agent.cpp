@@ -19,7 +19,7 @@
 // Bytecode patches are applied by the java agent itself via Instrumentation.
 //
 // All diagnostics are written to flowing-agent.log in the game process'
-// working directory (javaw has no console, stderr goes nowhere).
+// working directory, without writing to the game's stdout/stderr.
 #include <jni.h>
 #include <jvmti.h>
 #include <windows.h>
@@ -53,7 +53,6 @@ void log(const char* fmt, ...) {
     std::vsnprintf(buffer, sizeof(buffer), fmt, args);
     va_end(args);
 
-    std::fprintf(stderr, "%s%s\n", kLogTag, buffer);
     if (FILE* file = std::fopen(kLogFile, "a")) {
         std::fprintf(file, "%s%s\n", kLogTag, buffer);
         std::fclose(file);

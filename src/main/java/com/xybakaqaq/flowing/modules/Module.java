@@ -11,6 +11,7 @@ import net.minecraft.client.Minecraft;
 import com.xybakaqaq.flowing.asm.PatchController;
 import com.xybakaqaq.flowing.config.ConfigManager;
 import com.xybakaqaq.flowing.modules.settings.Setting;
+import com.xybakaqaq.flowing.render.gui.notifications.NotificationOverlay;
 
 public abstract class Module {
     protected static final Minecraft mc = Minecraft.getInstance();
@@ -96,6 +97,7 @@ public abstract class Module {
             PatchController.setPatchEnabled(getPatchClass(), enabled);
         }
         ConfigManager.requestSave();
+        NotificationOverlay.moduleChanged(this, enabled);
     }
 
     public void toggle() {
@@ -109,5 +111,13 @@ public abstract class Module {
     }
 
     public void onTick() {
+    }
+
+    /**
+     * Modules whose packets must go out BEFORE this tick's movement packet
+     * (Grim "Post" check): they run on ClientTickEvent.Pre instead of Post.
+     */
+    public boolean runsBeforeTick() {
+        return false;
     }
 }

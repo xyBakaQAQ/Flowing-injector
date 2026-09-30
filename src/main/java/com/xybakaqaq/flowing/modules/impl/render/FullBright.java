@@ -4,10 +4,9 @@ import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 
 /**
- * Forces a fully bright lightmap. The ASM patch
- * (DimensionSpecialEffectsPatch) head-injects {@code return true} into
- * {@code DimensionSpecialEffects.forceBrightLightmap()}; toggling this
- * module applies/reverts the patch automatically.
+ * Forces a fully bright lightmap. The ASM patch (LightTexturePatch) replaces
+ * the gamma read in {@code LightTexture.updateLightTexture()} with 15.0;
+ * toggling this module applies/reverts the patch automatically.
  */
 public class FullBright extends Module {
 

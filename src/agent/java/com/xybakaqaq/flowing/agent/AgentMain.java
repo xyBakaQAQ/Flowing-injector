@@ -24,13 +24,17 @@ public final class AgentMain {
         EventManager.register();
         // Align all bytecode patches with the freshly initialized module states
         PatchController.syncAll();
-        // Packet-send interception (ConnectionPatch) needs the bootstrap bridge
-        if (PatchAgent.isBridgeReady()) {
-            PacketInterceptor.init();
-            PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.ConnectionPatch", true);
-        } else {
-            Flowing.LOGGER.warn("Bridge not ready, packet interception disabled");
-        }
+        // Packet interception + silent-rotation swaps (all bridge-free now):
+        // enabling a patch weaves its synthetic members, then the client drives
+        // them via reflection
+        PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.ConnectionPatch", true);
+        PacketInterceptor.init();
+        PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.LocalPlayerPatch", true);
+        PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.KeyboardInputPatch", true);
+        PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.KeyboardHandlerPatch", true);
+        PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.CameraPatch", true);
+        PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.GameRendererPatch", true);
+        PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.GuiPatch", true);
         // Load persisted module states / settings / HUD positions (after modules exist)
         ConfigManager.init();
         // Mark only after a successful bootstrap so a failed attach can be retried

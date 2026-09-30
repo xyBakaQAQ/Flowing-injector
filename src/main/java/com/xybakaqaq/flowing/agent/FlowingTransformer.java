@@ -11,6 +11,8 @@ import org.objectweb.asm.tree.ClassNode;
 
 import com.xybakaqaq.flowing.asm.PatchController;
 import com.xybakaqaq.flowing.asm.PatchEngine;
+import com.xybakaqaq.flowing.asm.RuntimePatchEngine;
+import com.xybakaqaq.flowing.utils.FileLogger;
 
 /**
  * Applies the ASM patch framework through java.lang.instrument: patch classes
@@ -39,23 +41,25 @@ public class FlowingTransformer implements ClassFileTransformer {
             return null;
         }
         PatchEngine.PatchDef patch = patches.get(className);
-        if (patch == null || System.getProperty(PatchController.PROPERTY_PREFIX + className) == null) {
+        // PatchController writes the gate with the @Patch (dotted) class name;
+        // the transformer gets slash-separated names, so normalize before lookup.
+        String gate = PatchController.PROPERTY_PREFIX + className.replace('/', '.');
+        if (patch == null || System.getProperty(gate) == null) {
             return null; // not a target, or currently disabled (original bytes)
         }
         try {
             ClassNode node = new ClassNode();
             new ClassReader(classfileBuffer).accept(node, ClassReader.SKIP_FRAMES);
-            // no module check here: patched vanilla classes cannot link against
-            // client classes in modular runtimes, so toggling is done by
-            // retransforming (PatchController) instead
-            if (PatchEngine.apply(node, patch, false) == 0) {
+            // Only method bodies may change after loading. Client callbacks
+            // travel through JDK Function so vanilla never links client types.
+            if (RuntimePatchEngine.apply(node, patch) == 0) {
                 return null;
             }
-            ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+            ClassWriter writer = PatchEngine.newClassWriter(loader);
             node.accept(writer);
             return writer.toByteArray();
         } catch (Throwable t) {
-            System.err.println("[flowing-agent] transform failed for " + className + ": " + t);
+            FileLogger.INSTANCE.error("transform failed for {}", className, t);
             return null;
         }
     }

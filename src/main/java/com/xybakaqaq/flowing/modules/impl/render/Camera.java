@@ -13,6 +13,7 @@ public class Camera extends Module {
     public static final String PROP_NOCLIP = "flowing.camera.noclip";
     public static final String PROP_NOHURTCAM = "flowing.camera.nohurtcam";
     public static final String PROP_NONAUSEA = "flowing.camera.nonausea";
+    public static final String PROP_NOVIGNETTE = "flowing.camera.novignette";
 
     private final BooleanSetting cameraNoClip = addSetting(new BooleanSetting("CameraNoClip", true));
     private final BooleanSetting noHurtCam = addSetting(new BooleanSetting("NoHurtCam", false));
@@ -20,6 +21,7 @@ public class Camera extends Module {
     private final BooleanSetting noBlindness = addSetting(new BooleanSetting("NoBlindness", true));
     private final BooleanSetting noNausea = addSetting(new BooleanSetting("NoNausea", true));
     private final BooleanSetting noPumpkinOverlay = addSetting(new BooleanSetting("NoPumpkinOverlay", true));
+    private final BooleanSetting noVignette = addSetting(new BooleanSetting("NoVignette", true));
 
     public Camera() {
         super("Camera", "Camera and overlay tweaks", Category.RENDER);
@@ -36,6 +38,7 @@ public class Camera extends Module {
         System.setProperty(PROP_NOCLIP, "false");
         System.setProperty(PROP_NOHURTCAM, "false");
         System.setProperty(PROP_NONAUSEA, "false");
+        System.setProperty(PROP_NOVIGNETTE, "false");
     }
 
     @Override
@@ -48,6 +51,7 @@ public class Camera extends Module {
         System.setProperty(PROP_NOCLIP, Boolean.toString(cameraNoClip.isEnabled()));
         System.setProperty(PROP_NOHURTCAM, Boolean.toString(noHurtCam.isEnabled()));
         System.setProperty(PROP_NONAUSEA, Boolean.toString(noNausea.isEnabled()));
+        System.setProperty(PROP_NOVIGNETTE, Boolean.toString(noVignette.isEnabled()));
     }
 
     public boolean lowFireOverlay() {

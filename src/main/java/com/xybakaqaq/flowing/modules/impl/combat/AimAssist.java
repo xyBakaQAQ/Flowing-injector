@@ -14,7 +14,8 @@ import com.xybakaqaq.flowing.utils.TargetUtils;
 
 /**
  * Aim assist: smoothly rotates the camera towards the nearest valid target
- * within range and FOV. Bot filtering comes from {@link TargetUtils}.
+ * within range and FOV. Bot/team filtering comes from {@link TargetUtils}.
+ * Note: rotating between ticks can trip Grim's Simulation check.
  */
 public class AimAssist extends Module {
     private final NumberSetting range = addSetting(new NumberSetting("Range", 4.5, 1, 8, 0.1));
@@ -40,6 +41,12 @@ public class AimAssist extends Module {
         }
         LivingEntity target = selectTarget();
         if (target == null) {
+            return;
+        }
+        // Assist, not lock: once the crosshair is anywhere on the target the
+        // player has full control (e.g. adjust to the head); the assist only
+        // re-engages when the crosshair slips off the entity.
+        if (mc.crosshairPickEntity == target) {
             return;
         }
         float[] rotations = rotationsTo(target);
@@ -82,7 +89,7 @@ public class AimAssist extends Module {
         if (entity instanceof Animal) {
             return animals.isEnabled();
         }
-        return true;
+        return false;
     }
 
     /** Yaw/pitch from the player's eyes to the target's upper chest. */
