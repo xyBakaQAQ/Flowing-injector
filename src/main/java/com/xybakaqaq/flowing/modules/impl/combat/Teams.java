@@ -4,10 +4,14 @@ import java.util.UUID;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.PlayerInfo;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.TextColor;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.DyedItemColor;
 import net.minecraft.world.scores.Team;
 
 import com.xybakaqaq.flowing.modules.Category;
@@ -17,21 +21,30 @@ import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 
 /**
  * Teams: marks players as teammates so combat modules (and ESP) leave them
- * alone. Detection can use the scoreboard team and/or the tab list name color.
+ * alone. Detection can use scoreboard teams, tab list colors or dyed armor.
  */
 public class Teams extends Module {
     private final BooleanSetting scoreboard = addSetting(new BooleanSetting("Scoreboard", true));
     private final BooleanSetting tabColor = addSetting(new BooleanSetting("TabColor", true));
+    private final BooleanSetting armorColor = addSetting(new BooleanSetting("ArmorColor", true));
+    private final BooleanSetting helmet = addSetting(new BooleanSetting("Helmet", true));
+    private final BooleanSetting chestplate = addSetting(new BooleanSetting("Chestplate", false));
+    private final BooleanSetting leggings = addSetting(new BooleanSetting("Leggings", false));
+    private final BooleanSetting boots = addSetting(new BooleanSetting("Boots", false));
 
     public Teams() {
         super("Teams", "Don't target teammates", Category.COMBAT);
+        for (BooleanSetting setting : new BooleanSetting[]{helmet, chestplate, leggings, boots}) {
+            setting.inGroup("ArmorColor");
+            setting.visibleWhen(armorColor::isEnabled);
+        }
         setEnabled(true); // enabled by default
     }
 
     /** @return whether the entity is a teammate of the local player. */
     public static boolean isTeammate(Entity entity) {
         Minecraft mc = Minecraft.getInstance();
-        if (!(entity instanceof Player) || entity == mc.player) {
+        if (mc.player == null || !(entity instanceof Player player) || entity == mc.player) {
             return false;
         }
         Teams module = ModuleManager.getInstance().getModule(Teams.class);
@@ -41,7 +54,31 @@ public class Teams extends Module {
         if (module.scoreboard.isEnabled() && sameTeam(mc, entity)) {
             return true;
         }
-        return module.tabColor.isEnabled() && sameTabColor(mc, entity);
+        if (module.tabColor.isEnabled() && sameTabColor(mc, entity)) {
+            return true;
+        }
+        return module.armorColor.isEnabled() && module.sameArmorColor(mc.player, player);
+    }
+
+    /** Like LiquidBounce, any enabled slot with matching explicit dye colors counts. */
+    private boolean sameArmorColor(Player self, Player other) {
+        return (helmet.isEnabled() && sameArmorColor(self, other, EquipmentSlot.HEAD))
+                || (chestplate.isEnabled() && sameArmorColor(self, other, EquipmentSlot.CHEST))
+                || (leggings.isEnabled() && sameArmorColor(self, other, EquipmentSlot.LEGS))
+                || (boots.isEnabled() && sameArmorColor(self, other, EquipmentSlot.FEET));
+    }
+
+    private static boolean sameArmorColor(Player self, Player other, EquipmentSlot slot) {
+        ItemStack ownStack = self.getItemBySlot(slot);
+        ItemStack otherStack = other.getItemBySlot(slot);
+        if (ownStack.isEmpty() || otherStack.isEmpty()) {
+            return false;
+        }
+        DyedItemColor ownColor = ownStack.get(DataComponents.DYED_COLOR);
+        DyedItemColor otherColor = otherStack.get(DataComponents.DYED_COLOR);
+        // Missing colors must not match: ordinary armor is not a team identifier.
+        return ownColor != null && otherColor != null
+                && (ownColor.rgb() & 0x00FFFFFF) == (otherColor.rgb() & 0x00FFFFFF);
     }
 
     private static boolean sameTeam(Minecraft mc, Entity entity) {

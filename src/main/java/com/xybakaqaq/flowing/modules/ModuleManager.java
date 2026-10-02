@@ -9,6 +9,7 @@ import com.xybakaqaq.flowing.modules.impl.combat.AntiBots;
 import com.xybakaqaq.flowing.modules.impl.combat.KillAura;
 import com.xybakaqaq.flowing.modules.impl.combat.Teams;
 import com.xybakaqaq.flowing.modules.impl.combat.Trigger;
+import com.xybakaqaq.flowing.modules.impl.combat.Velocity;
 import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
 import com.xybakaqaq.flowing.modules.impl.movement.Sprint;
 import com.xybakaqaq.flowing.modules.impl.player.AutoPlace;
@@ -50,6 +51,7 @@ public class ModuleManager {
         register(new AimAssist());
         register(new Teams());
         register(new KillAura());
+        register(new Velocity());
         register(new InvMove());
         register(new Scaffold());
         register(new AutoPlace());

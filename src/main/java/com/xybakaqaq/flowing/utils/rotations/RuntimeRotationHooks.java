@@ -4,9 +4,11 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.function.Function;
 import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
+import com.xybakaqaq.flowing.modules.impl.combat.Velocity;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Input;
@@ -29,9 +31,13 @@ public final class RuntimeRotationHooks {
         bind(RENDERER, "prePick", RuntimeRotationHooks::prePick);
         bind(RENDERER, "postPick", RuntimeRotationHooks::postPick);
         bind("net.minecraft.client.player.KeyboardInput", "correctMovementInput", RuntimeRotationHooks::correctInput);
+        bind("net.minecraft.client.multiplayer.ClientPacketListener", "observeMotion", value -> {
+            Velocity.observeMotion((ClientboundSetEntityMotionPacket) value);
+            return false;
+        });
         System.getProperties().put("flowing.callback.inventoryInput", (Function<Object, Object>) value -> {
             ClientInput input = (ClientInput) value;
-            return InvMove.correctInput(input, input.getMoveVector());
+            return finishInput(input, input.getMoveVector());
         });
     }
 
@@ -75,7 +81,7 @@ public final class RuntimeRotationHooks {
         Rotation rotation = RotationManager.getSentRotation();
         if (saved == null || !saved.active || rotation == null
                 || RotationManager.getActiveMovementFix() != MovementFix.SILENT) {
-            return InvMove.correctInput(input, input.getMoveVector());
+            return finishInput(input, input.getMoveVector());
         }
         Input keys = input.keyPresses;
         int forward = (keys.forward() ? 1 : 0) - (keys.backward() ? 1 : 0);
@@ -86,7 +92,13 @@ public final class RuntimeRotationHooks {
         int x = Math.round(sideways * cos - forward * sin);
         int z = Math.round(forward * cos + sideways * sin);
         input.keyPresses = new Input(z > 0, z < 0, x > 0, x < 0, keys.jump(), keys.shift(), keys.sprint());
-        return InvMove.correctInput(input, new Vec2(Integer.signum(x), Integer.signum(z)).normalized());
+        return finishInput(input, new Vec2(Integer.signum(x), Integer.signum(z)).normalized());
+    }
+
+    private static Vec2 finishInput(ClientInput input, Vec2 movement) {
+        Vec2 corrected = InvMove.correctInput(input, movement);
+        Velocity.correctInput(input);
+        return corrected;
     }
 
     private static Object prePick(Object value) {

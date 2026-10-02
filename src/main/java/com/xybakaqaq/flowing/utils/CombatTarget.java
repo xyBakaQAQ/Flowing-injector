@@ -7,7 +7,7 @@ import net.minecraft.world.entity.LivingEntity;
 /**
  * Shared combat-target resolver driven by <b>both</b> aiming and attacking: the entity under the
  * crosshair updates the target every frame, and {@link #onAttack} records a hit. The remembered
- * target is kept while alive and within range. Used by the target HUD.
+ * target is kept while valid for combat and within range. Used by the target HUD and AutoBlock.
  */
 public final class CombatTarget {
 
@@ -18,7 +18,7 @@ public final class CombatTarget {
 
     /** Records the entity the player just attacked. */
     public static void onAttack(Entity entity) {
-        if (entity instanceof LivingEntity living) {
+        if (entity instanceof LivingEntity living && TargetUtils.isValid(living)) {
             lastTarget = living;
         }
     }
@@ -32,15 +32,16 @@ public final class CombatTarget {
     public static LivingEntity resolve(double maxBlocks) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null) {
+            lastTarget = null;
             return null;
         }
-        if (mc.crosshairPickEntity instanceof LivingEntity aimed && aimed != mc.player
-                && aimed.isAlive() && !aimed.isRemoved()) {
+        if (mc.crosshairPickEntity instanceof LivingEntity aimed && TargetUtils.isValid(aimed)
+                && aimed.distanceTo(mc.player) <= maxBlocks) {
             lastTarget = aimed;
             return aimed;
         }
         if (lastTarget != null
-                && (!lastTarget.isAlive() || lastTarget.isRemoved()
+                && (!TargetUtils.isValid(lastTarget) || lastTarget.level() != mc.level
                 || lastTarget.distanceTo(mc.player) > maxBlocks)) {
             lastTarget = null;
         }

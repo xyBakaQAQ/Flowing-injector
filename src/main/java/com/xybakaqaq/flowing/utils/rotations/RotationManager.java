@@ -23,6 +23,7 @@ public final class RotationManager {
     private static MovementFix targetMovementFix = MovementFix.STRICT;
     private static MovementFix activeMovementFix = MovementFix.OFF;
     private static boolean linearTarget;
+    private static boolean advancedForPlacement;
 
     private static Rotation sentRotation;    // rotation the server currently sees
     private static Rotation prevSentRotation;
@@ -43,7 +44,7 @@ public final class RotationManager {
 
     public static void setTarget(Rotation rotation, float horizontalSpeed, float verticalSpeed,
                                  int modulePriority, MovementFix movementFix) {
-        if (modulePriority < priority && target != null) {
+        if (modulePriority < priority && (target != null || advancedForPlacement)) {
             return;
         }
         target = rotation;
@@ -56,7 +57,7 @@ public final class RotationManager {
 
     public static void setLinearTarget(Rotation rotation, float horizontalSpeed, float verticalSpeed,
                                        int modulePriority, MovementFix movementFix) {
-        if (target != null && modulePriority < priority) return;
+        if ((target != null || advancedForPlacement) && modulePriority < priority) return;
         setTarget(rotation, horizontalSpeed, verticalSpeed, modulePriority, movementFix);
         linearTarget = true;
     }
@@ -88,6 +89,29 @@ public final class RotationManager {
 
     /** Advances the silent rotation and pushes it to the woven swap members. Called after module ticks. */
     public static void tick() {
+        boolean alreadyAdvanced = advancedForPlacement;
+        advancedForPlacement = false;
+        if (alreadyAdvanced && target == null) {
+            priority = Integer.MIN_VALUE;
+            return;
+        }
+        advance();
+    }
+
+    /** Prepare this tick's placement rotation before input/interaction instead of one frame later. */
+    public static Rotation advanceForPlacement() {
+        if (target == null) return sentRotation;
+        int acceptedPriority = priority;
+        advance();
+        if (sentRotation != null) {
+            advancedForPlacement = true;
+            // Keep this tick's priority even though the target has been consumed.
+            priority = acceptedPriority;
+        }
+        return sentRotation;
+    }
+
+    private static void advance() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.getConnection() == null) {
             reset();
@@ -112,6 +136,7 @@ public final class RotationManager {
 
     private static void reset() {
         target = null;
+        advancedForPlacement = false;
         linearTarget = false;
         sentRotation = null;
         prevSentRotation = null;

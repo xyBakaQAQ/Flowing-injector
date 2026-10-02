@@ -42,6 +42,7 @@ public final class PatchEngine {
             "com.xybakaqaq.flowing.patch.CameraPatch",
             "com.xybakaqaq.flowing.patch.GameRendererPatch",
             "com.xybakaqaq.flowing.patch.ConnectionPatch",
+            "com.xybakaqaq.flowing.patch.ClientPacketListenerPatch",
             "com.xybakaqaq.flowing.patch.LocalPlayerPatch",
             "com.xybakaqaq.flowing.patch.KeyboardInputPatch",
             "com.xybakaqaq.flowing.patch.KeyboardHandlerPatch",

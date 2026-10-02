@@ -6,16 +6,18 @@ import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
+import com.xybakaqaq.flowing.network.PacketInterceptor;
 import com.xybakaqaq.flowing.utils.KeyUtil;
-import com.xybakaqaq.flowing.utils.ScaffoldGeometry;
+import com.xybakaqaq.flowing.utils.ScaffoldMovementPlanner;
+import com.xybakaqaq.flowing.utils.ScaffoldPlacementSearch;
 import com.xybakaqaq.flowing.utils.rotations.MovementFix;
 import com.xybakaqaq.flowing.utils.rotations.Rotation;
 import com.xybakaqaq.flowing.utils.rotations.RotationManager;
 import com.xybakaqaq.flowing.utils.rotations.ScaffoldRotationState;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.util.Mth;
+import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
@@ -35,13 +37,19 @@ public class Scaffold extends Module {
     private final NumberSetting delay = addSetting(new NumberSetting("DelayTicks", 0, 0, 10, 1));
     private final BooleanSetting swing = addSetting(new BooleanSetting("Swing", true));
     private final BooleanSetting rotations = addSetting(new BooleanSetting("Rotations", true));
-    private final NumberSetting horizontalTurnSpeed = addSetting(new NumberSetting("HorizontalTurnSpeed", 30, 1, 180, 1));
-    private final NumberSetting verticalTurnSpeed = addSetting(new NumberSetting("VerticalTurnSpeed", 30, 1, 180, 1));
+    private final ModeSetting rotationMode = addSetting(new ModeSetting("RotationMode", "Stabilized",
+            "Stabilized", "NearestRotation", "Center"));
+    private final BooleanSetting prediction = addSetting(new BooleanSetting("Prediction", true));
+    private final NumberSetting bootstrapBackoff = addSetting(new NumberSetting("BootstrapBackoff", 0.2, 0, 0.4, 0.01));
+    private final NumberSetting predictionCutoff = addSetting(new NumberSetting("PredictionCutoffDistance", 0.05, 0, 0.3, 0.01));
+    private final NumberSetting warmupPlacements = addSetting(new NumberSetting("WarmupPlacements", 2, 0, 4, 1));
+    private final NumberSetting horizontalTurnSpeed = addSetting(new NumberSetting("HorizontalTurnSpeed", 180, 1, 180, 1));
+    private final NumberSetting verticalTurnSpeed = addSetting(new NumberSetting("VerticalTurnSpeed", 180, 1, 180, 1));
     private final NumberSetting ticksUntilReset = addSetting(new NumberSetting("TicksUntilReset", 5, 1, 30, 1));
     private final NumberSetting resetThreshold = addSetting(new NumberSetting("ResetThreshold", 2, 1, 10, 0.5));
     private final ModeSetting movementFix = addSetting(new ModeSetting("MovementFix", "Silent", "Off", "Strict", "Silent"));
-    private final BooleanSetting edgeSneak = addSetting(new BooleanSetting("EdgeSneak", true));
-    private final BooleanSetting disableSprint = addSetting(new BooleanSetting("DisableSprint", true));
+    private final BooleanSetting edgeSneak = addSetting(new BooleanSetting("EdgeSneak", false));
+    private final BooleanSetting disableSprint = addSetting(new BooleanSetting("DisableSprint", false));
 
     private LocalPlayer session;
     private int initialY;
@@ -51,16 +59,23 @@ public class Scaffold extends Module {
     private boolean forcingSneak;
     private boolean suppressingSprint;
     private final ScaffoldRotationState rotationState = new ScaffoldRotationState();
+    private final ScaffoldMovementPlanner planner = new ScaffoldMovementPlanner();
 
     public Scaffold() {
         super("Scaffold", "Automatically builds a bridge beneath you", Category.PLAYER);
         for (var setting : getSettings()) {
-            setting.inGroup(setting == rotations || setting == movementFix
+            setting.inGroup(setting == rotations || setting == movementFix || setting == rotationMode
                     || setting == horizontalTurnSpeed || setting == verticalTurnSpeed
                     || setting == ticksUntilReset || setting == resetThreshold ? "Rotation"
-                    : setting == edgeSneak || setting == disableSprint ? "Safety" : "Placement");
+                    : setting == edgeSneak || setting == disableSprint ? "Safety"
+                    : setting == prediction || setting == bootstrapBackoff || setting == predictionCutoff
+                    || setting == warmupPlacements ? "Prediction" : "Placement");
         }
         movementFix.visibleWhen(rotations::isEnabled);
+        rotationMode.visibleWhen(rotations::isEnabled);
+        for (var setting : new NumberSetting[]{bootstrapBackoff, predictionCutoff, warmupPlacements}) {
+            setting.visibleWhen(prediction::isEnabled);
+        }
         for (var setting : new NumberSetting[]{horizontalTurnSpeed, verticalTurnSpeed, ticksUntilReset, resetThreshold}) {
             setting.visibleWhen(rotations::isEnabled);
         }
@@ -85,6 +100,7 @@ public class Scaffold extends Module {
         previousSlot = selectedSlot = -1;
         nextPlaceTick = 0;
         rotationState.clear();
+        planner.reset();
     }
 
     @Override
@@ -104,6 +120,7 @@ public class Scaffold extends Module {
             releaseSprint();
             restoreSlot();
             rotationState.clear();
+            planner.reset();
             return;
         }
 
@@ -115,27 +132,47 @@ public class Scaffold extends Module {
             suppressingSprint = true;
         } else releaseSprint();
         int y = keepY.isEnabled() ? initialY : Mth.floor(mc.player.getY()) - 1;
-        Placement placement = findPlacement(y);
+        Vec3 predicted = planner.update(mc.player, mc.level, movementDirection(), y,
+                prediction.isEnabled(), bootstrapBackoff.getValue(), predictionCutoff.getValue(),
+                warmupPlacements.getValue().intValue());
+        Placement placement = findPlacement(y, predicted);
         if (placement != null) {
-            Rotation desired = new Rotation(mc.player.getEyePosition(), placement.hit.getLocation());
             if (rotations.isEnabled()) {
-                rotationState.refresh(desired, mc.player.tickCount, ticksUntilReset.getValue().intValue());
+                rotationState.refresh(placement.rotation, mc.player.tickCount, ticksUntilReset.getValue().intValue());
             }
-            Rotation aim = rotations.isEnabled() ? RotationManager.getLastSentRotation() : Rotation.player();
+        }
+        maintainRotation();
+        Rotation aim = rotations.isEnabled() ? RotationManager.advanceForPlacement() : Rotation.player();
+        if (placement != null) {
             BlockHitResult hit = aim == null ? null : rayTrace(aim);
             if (matches(hit, placement) && mc.player.tickCount >= nextPlaceTick) {
                 selectSlot(placement.slot);
                 ItemStack stack = mc.player.getItemInHand(placement.hand);
                 var context = new BlockPlaceContext(mc.player, placement.hand, stack, hit);
                 if (context.canPlace() && context.getClickedPos().equals(placement.target)) {
+                    if (rotations.isEnabled()) sendPlacementRotation(aim);
                     var result = mc.gameMode.useItemOn(mc.player, placement.hand, hit);
-                    if (result.consumesAction() && swing.isEnabled()) mc.player.swing(placement.hand);
+                    if (result.consumesAction()) {
+                        if (!mc.level.getBlockState(placement.target).canBeReplaced()) {
+                            planner.trackPlaced(placement.target, mc.player.position());
+                        }
+                        if (swing.isEnabled()) mc.player.swing(placement.hand);
+                    }
                     nextPlaceTick = mc.player.tickCount + delay.getValue().intValue() + 1;
                 }
             }
         }
-        maintainRotation();
         updateEdgeSneak();
+    }
+
+    private void sendPlacementRotation(Rotation rotation) {
+        Rotation lastSent = RotationManager.getLastSentRotation();
+        if (lastSent != null && lastSent.distanceTo(rotation) <= 1.0E-6) return;
+        // Flush the exact ray-tested angle before the placement packet reaches the server.
+        PacketInterceptor.sendSilently(new ServerboundMovePlayerPacket.PosRot(
+                mc.player.getX(), mc.player.getY(), mc.player.getZ(), rotation.yaw(), rotation.pitch(),
+                mc.player.onGround(), mc.player.horizontalCollision));
+        RotationManager.markSent(rotation);
     }
 
     private void maintainRotation() {
@@ -153,37 +190,33 @@ public class Scaffold extends Module {
                 : movementFix.is("Strict") ? MovementFix.STRICT : MovementFix.SILENT;
     }
 
-    private Placement findPlacement(int y) {
-        Vec3 eyes = mc.player.getEyePosition();
-        double reach = mc.player.blockInteractionRange();
-        for (BlockPos target : ScaffoldGeometry.targets(mc.player.position(), mc.player.getDeltaMovement(), y)) {
-            if (mc.level.isOutsideBuildHeight(target) || !mc.level.getWorldBorder().isWithinBounds(target)
-                    || !mc.level.getBlockState(target).canBeReplaced()) continue;
-            int slot = findBlockSlot(target);
-            InteractionHand hand = slot == -2 ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
-            if (slot == -1) continue;
-            for (Direction offset : Direction.values()) {
-                BlockPos support = target.relative(offset);
-                var state = mc.level.getBlockState(support);
-                if (state.canBeReplaced() || state.getMenuProvider(mc.level, support) != null) continue;
-                var shape = state.getCollisionShape(mc.level, support);
-                if (shape.isEmpty()) continue;
-                Direction face = offset.getOpposite();
-                Vec3 point = ScaffoldGeometry.facePoint(support, shape.bounds(), face);
-                if (eyes.distanceToSqr(point) > reach * reach) continue;
-                BlockHitResult hit = mc.level.clip(new ClipContext(eyes, point, ClipContext.Block.OUTLINE,
-                        ClipContext.Fluid.NONE, mc.player));
-                if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(support)
-                        && hit.getDirection() == face && !hit.isInside()) {
+    private Placement findPlacement(int y, Vec3 predicted) {
+        Rotation reference = rotations.isEnabled() ? RotationManager.getLastSentRotation() : Rotation.player();
+        if (reference == null) reference = Rotation.player();
+        // A future eye prepares the rotation. The actual eye is used only in onTick's click check.
+        Vec3 predictedEyes = predicted.add(0, mc.player.getEyeHeight(), 0);
+        var slots = new java.util.HashMap<BlockPos, Integer>();
+        var plan = ScaffoldPlacementSearch.find(mc.level, predicted, predictedEyes, y, planner.line(),
+                reference, rotationMode.getValue(), CollisionContext.of(mc.player), mc.player.blockInteractionRange(),
+                target -> {
+                    if (mc.level.isOutsideBuildHeight(target) || !mc.level.getWorldBorder().isWithinBounds(target)
+                            || !mc.level.getBlockState(target).canBeReplaced()) return false;
+                    int slot = findBlockSlot(target);
+                    if (slot == -1) return false;
+                    slots.put(target, slot);
+                    return true;
+                }, (target, hit) -> {
+                    if (mc.level.getBlockState(hit.getBlockPos()).getMenuProvider(mc.level, hit.getBlockPos()) != null) return false;
+                    int slot = slots.get(target);
+                    InteractionHand hand = slot == -2 ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
                     ItemStack stack = slot == -2 ? mc.player.getOffhandItem() : mc.player.getInventory().getItem(slot);
                     var context = new BlockPlaceContext(mc.player, hand, stack, hit);
-                    if (context.canPlace() && context.getClickedPos().equals(target)) {
-                        return new Placement(target, hit, slot, hand);
-                    }
-                }
-            }
-        }
-        return null;
+                    return context.canPlace() && context.getClickedPos().equals(target);
+                });
+        if (plan == null) return null;
+        int slot = slots.get(plan.target());
+        return new Placement(plan.target(), plan.hit(), plan.rotation(), slot,
+                slot == -2 ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND);
     }
 
     private int findBlockSlot(BlockPos target) {
@@ -247,21 +280,21 @@ public class Scaffold extends Module {
             releaseSneak();
             return;
         }
-        Vec3 motion = mc.player.getDeltaMovement();
-        Vec3 direction = new Vec3(motion.x, 0, motion.z);
-        if (direction.lengthSqr() < 1.0E-5) {
-            int forward = (mc.options.keyUp.isDown() ? 1 : 0) - (mc.options.keyDown.isDown() ? 1 : 0);
-            int sideways = (mc.options.keyLeft.isDown() ? 1 : 0) - (mc.options.keyRight.isDown() ? 1 : 0);
-            double yaw = Math.toRadians(mc.player.getYRot());
-            direction = new Vec3(sideways * Math.cos(yaw) - forward * Math.sin(yaw), 0,
-                    forward * Math.cos(yaw) + sideways * Math.sin(yaw));
-        }
-        direction = direction.normalize().scale(0.3);
+        Vec3 direction = movementDirection().normalize().scale(0.3);
         AABB support = mc.player.getBoundingBox().move(direction.x, -0.55, direction.z).deflate(0.05, 0, 0.05);
         if (mc.level.noCollision(mc.player, support)) {
             mc.options.keyShift.setDown(true);
             forcingSneak = true;
         } else releaseSneak();
+    }
+
+    private Vec3 movementDirection() {
+        int forward = (mc.options.keyUp.isDown() ? 1 : 0) - (mc.options.keyDown.isDown() ? 1 : 0);
+        int sideways = (mc.options.keyLeft.isDown() ? 1 : 0) - (mc.options.keyRight.isDown() ? 1 : 0);
+        if (forward == 0 && sideways == 0) return mc.player.getDeltaMovement().multiply(1, 0, 1);
+        double yaw = Math.toRadians(mc.player.getYRot());
+        return new Vec3(sideways * Math.cos(yaw) - forward * Math.sin(yaw), 0,
+                forward * Math.cos(yaw) + sideways * Math.sin(yaw)).normalize();
     }
 
     private void releaseSneak() {
@@ -286,5 +319,5 @@ public class Scaffold extends Module {
         return module != null && module.isEnabled();
     }
 
-    private record Placement(BlockPos target, BlockHitResult hit, int slot, InteractionHand hand) {}
+    private record Placement(BlockPos target, BlockHitResult hit, Rotation rotation, int slot, InteractionHand hand) {}
 }
