@@ -52,8 +52,11 @@ public final class PatchAgent {
 
     // ---- client bootstrap (module system) ----
 
-    private static void startClient(String args) {
+    private static synchronized void startClient(String args) {
         try {
+            if (System.getProperty("flowing.agent.loaded") != null) {
+                return;
+            }
             ClassLoader gameLoader = findGameClassLoader();
             if (gameLoader == null) {
                 FileLogger.INSTANCE.warn("no game class loader found, modules not started");

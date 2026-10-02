@@ -1,6 +1,7 @@
 package com.xybakaqaq.flowing.modules.settings;
 
 import java.util.function.BooleanSupplier;
+import java.util.Objects;
 
 import com.xybakaqaq.flowing.config.ConfigManager;
 
@@ -38,6 +39,7 @@ public abstract class Setting<T> {
     }
 
     public void setValue(T value) {
+        if (Objects.equals(this.value, value)) return;
         this.value = value;
         ConfigManager.requestSave();
     }

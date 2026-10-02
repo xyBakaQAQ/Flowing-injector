@@ -141,6 +141,8 @@ public final class RenderUtils {
         Vec3 cam = camera.getPosition();
         Matrix4f modelView = event.getModelViewMatrix();
         Matrix4f projection = mc.gameRenderer.getProjectionMatrix(lastFov);
+        Matrix4f viewProjection = new Matrix4f(projection).mul(modelView);
+        Vector4f projected = new Vector4f();
         int guiW = mc.getWindow().getGuiScaledWidth();
         int guiH = mc.getWindow().getGuiScaledHeight();
         float partialTick = event.getPartialTick().getGameTimeDeltaPartialTick(true);
@@ -163,10 +165,11 @@ public final class RenderUtils {
                     continue;
                 }
             }
-            float distance = living.distanceTo(mc.player);
-            if (distance > ESP_MAX_DISTANCE) {
+            double distanceSquared = living.distanceToSqr(mc.player);
+            if (distanceSquared > ESP_MAX_DISTANCE * ESP_MAX_DISTANCE) {
                 continue;
             }
+            float distance = (float) Math.sqrt(distanceSquared);
 
             Vec3 interpolated = living.getPosition(partialTick);
             AABB box = living.getBoundingBox().move(interpolated.subtract(living.position()));
@@ -176,20 +179,21 @@ public final class RenderUtils {
             float maxX = -Float.MAX_VALUE;
             float maxY = -Float.MAX_VALUE;
             boolean visible = true;
-            for (double cx : new double[]{box.minX, box.maxX}) {
-                for (double cy : new double[]{box.minY, box.maxY}) {
-                    for (double cz : new double[]{box.minZ, box.maxZ}) {
-                        float[] screen = project(cx, cy, cz, cam, modelView, projection, guiW, guiH);
-                        if (screen == null) {
-                            visible = false;
-                            break;
-                        }
-                        minX = Math.min(minX, screen[0]);
-                        minY = Math.min(minY, screen[1]);
-                        maxX = Math.max(maxX, screen[0]);
-                        maxY = Math.max(maxY, screen[1]);
-                    }
+            for (int corner = 0; corner < 8; corner++) {
+                double cx = (corner & 1) == 0 ? box.minX : box.maxX;
+                double cy = (corner & 2) == 0 ? box.minY : box.maxY;
+                double cz = (corner & 4) == 0 ? box.minZ : box.maxZ;
+                projected.set((float) (cx - cam.x), (float) (cy - cam.y), (float) (cz - cam.z), 1).mul(viewProjection);
+                if (projected.w <= 0 || !projected.isFinite()) {
+                    visible = false;
+                    break;
                 }
+                float x = (projected.x / projected.w + 1f) * 0.5f * guiW;
+                float y = (1f - projected.y / projected.w) * 0.5f * guiH;
+                minX = Math.min(minX, x);
+                minY = Math.min(minY, y);
+                maxX = Math.max(maxX, x);
+                maxY = Math.max(maxY, y);
             }
             if (visible && maxX > minX && maxY > minY) {
                 ESP_ENTRIES.add(new EspEntry(minX, minY, maxX, maxY, living.getName().getString(),
@@ -264,20 +268,6 @@ public final class RenderUtils {
                 g.drawString(mc.font, dist, x1 + (x2 - x1 - mc.font.width(dist)) / 2, y2 + 2, 0xFF9A9AA2);
             }
         }
-    }
-
-    /** Projects a world position to GUI pixels, or returns null when behind the camera. */
-    private static float[] project(double x, double y, double z, Vec3 cam, Matrix4f modelView,
-                                   Matrix4f projection, int guiW, int guiH) {
-        Vector4f v = new Vector4f((float) (x - cam.x), (float) (y - cam.y), (float) (z - cam.z), 1.0f);
-        v.mul(modelView);
-        v.mul(projection);
-        if (v.w <= 0.0f) {
-            return null;
-        }
-        float nx = v.x / v.w;
-        float ny = v.y / v.w;
-        return new float[]{(nx + 1f) / 2f * guiW, (1f - ny) / 2f * guiH};
     }
 
     private static int lerpHealth(float frac) {

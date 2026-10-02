@@ -381,8 +381,12 @@ public final class PatchEngine {
         insn.add(new LdcInsnNode(module));
         insn.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "com/xybakaqaq/flowing/modules/ModuleManager",
                 "getModule", "(Ljava/lang/String;)Lcom/xybakaqaq/flowing/modules/Module;", false));
+        LabelNode moduleFound = new LabelNode();
         insn.add(new InsnNode(Opcodes.DUP));
-        insn.add(new JumpInsnNode(Opcodes.IFNULL, failLabel));
+        insn.add(new JumpInsnNode(Opcodes.IFNONNULL, moduleFound));
+        insn.add(new InsnNode(Opcodes.POP));
+        insn.add(new JumpInsnNode(Opcodes.GOTO, failLabel));
+        insn.add(moduleFound);
         insn.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "com/xybakaqaq/flowing/modules/Module",
                 "isEnabled", "()Z", false));
         insn.add(new JumpInsnNode(Opcodes.IFEQ, failLabel));
@@ -393,27 +397,7 @@ public final class PatchEngine {
         LabelNode continueLabel = null;
         if (weaveModuleCheck && !hook.module().isEmpty()) {
             continueLabel = new LabelNode();
-            if (hook.module().startsWith("prop:")) {
-                // if (!Boolean.getBoolean(prop)) continue; — java.lang is always
-                // linkable from vanilla, so this gate works on every runtime
-                insn.add(new LdcInsnNode(hook.module().substring(5)));
-                insn.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Boolean", "getBoolean",
-                        "(Ljava/lang/String;)Z", false));
-                insn.add(new JumpInsnNode(Opcodes.IFEQ, continueLabel));
-            } else {
-                // Module module = ModuleManager.getInstance().getModule(name);
-                // if (module != null && module.isEnabled()) return ...;
-                insn.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "com/xybakaqaq/flowing/modules/ModuleManager",
-                        "getInstance", "()Lcom/xybakaqaq/flowing/modules/ModuleManager;", false));
-                insn.add(new LdcInsnNode(hook.module()));
-                insn.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "com/xybakaqaq/flowing/modules/ModuleManager",
-                        "getModule", "(Ljava/lang/String;)Lcom/xybakaqaq/flowing/modules/Module;", false));
-                insn.add(new InsnNode(Opcodes.DUP));
-                insn.add(new JumpInsnNode(Opcodes.IFNULL, continueLabel));
-                insn.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "com/xybakaqaq/flowing/modules/Module",
-                        "isEnabled", "()Z", false));
-                insn.add(new JumpInsnNode(Opcodes.IFEQ, continueLabel));
-            }
+            buildModuleCheck(insn, hook.module(), continueLabel);
         }
         emitConstantReturn(insn, method, hook.returnValue());
         if (continueLabel != null) {

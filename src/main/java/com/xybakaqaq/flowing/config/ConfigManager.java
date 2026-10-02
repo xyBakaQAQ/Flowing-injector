@@ -3,8 +3,12 @@ package com.xybakaqaq.flowing.config;
 import java.io.File;
 import java.io.Reader;
 import java.io.Writer;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 import com.google.gson.Gson;
@@ -18,12 +22,14 @@ import net.minecraft.client.Minecraft;
 import com.xybakaqaq.flowing.Flowing;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
+import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
 import com.xybakaqaq.flowing.modules.settings.Setting;
 import com.xybakaqaq.flowing.utils.DragState;
+import com.xybakaqaq.flowing.utils.WindowTitle;
 
 /**
- * Persists client state to {@code <gameDir>/flowing/config.json}: module
+ * Persists client state to {@code %APPDATA%/Flowing/<window-title>.json}: module
  * enabled states, keybinds and setting values, plus the draggable HUD
  * components' positions (stored as resolution-independent fractions).
  *
@@ -35,9 +41,10 @@ public final class ConfigManager {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     private static boolean loading;
-    private static boolean initialized;
+    private static volatile boolean initialized;
     private static volatile boolean dirty;
     private static long lastSave;
+    private static File profileFile;
 
     // Loaded component positions waiting for their DragState to register
     // (widget classes load lazily, possibly after the config is read).
@@ -59,10 +66,22 @@ public final class ConfigManager {
     }
 
     /** Loads the config (if any) and arms saving. Called from AgentMain after module init. */
-    public static void init() {
+    public static synchronized void init() {
+        if (initialized) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (!mc.isSameThread()) {
+            mc.execute(ConfigManager::init);
+            return;
+        }
+        boolean needsSave = !configFile().isFile();
         load();
         initialized = true;
         Runtime.getRuntime().addShutdownHook(new Thread(ConfigManager::save, "flowing-config-save"));
+        if (needsSave) {
+            dirty = true;
+        }
     }
 
     /** Marks the config dirty; the next {@link #onTick()} flush writes it. */
@@ -86,32 +105,43 @@ public final class ConfigManager {
         save();
     }
 
-    public static void load() {
+    public static synchronized void load() {
         File file = configFile();
         if (!file.isFile()) {
             return;
         }
         loading = true;
         try (Reader reader = Files.newBufferedReader(file.toPath())) {
-            JsonObject root = JsonParser.parseReader(reader).getAsJsonObject();
+            JsonObject root = objectValue(JsonParser.parseReader(reader));
+            if (root == null) {
+                throw new IllegalArgumentException("Config root must be an object");
+            }
 
-            JsonObject modules = root.getAsJsonObject("modules");
+            JsonObject modules = objectValue(root.get("modules"));
             if (modules != null) {
                 for (Module module : ModuleManager.getInstance().getModules()) {
-                    JsonObject moduleObject = modules.getAsJsonObject(module.getName());
+                    JsonObject moduleObject = objectValue(modules.get(module.getName()));
                     if (moduleObject != null) {
-                        applyModule(module, moduleObject);
+                        try {
+                            applyModule(module, moduleObject);
+                        } catch (Exception e) {
+                            Flowing.LOGGER.warn("Failed to apply config for module {}", module.getName(), e);
+                        }
                     }
                 }
             }
 
-            JsonObject components = root.getAsJsonObject("components");
+            JsonObject components = objectValue(root.get("components"));
             if (components != null) {
                 for (Map.Entry<String, JsonElement> entry : components.entrySet()) {
                     if (entry.getValue() instanceof JsonObject object
                             && object.has("fx") && object.has("fy")) {
-                        pendingComponents.put(entry.getKey(),
-                                new double[]{object.get("fx").getAsDouble(), object.get("fy").getAsDouble()});
+                        try {
+                            pendingComponents.put(entry.getKey(),
+                                    new double[]{finiteNumber(object.get("fx")), finiteNumber(object.get("fy"))});
+                        } catch (Exception e) {
+                            Flowing.LOGGER.warn("Skipping invalid config position for {}", entry.getKey(), e);
+                        }
                     }
                 }
                 // Widgets that already registered before the load get their position now
@@ -126,12 +156,40 @@ public final class ConfigManager {
         }
     }
 
-    public static void save() {
+    public static synchronized void save() {
         if (!initialized) {
             return;
         }
-        JsonObject root = new JsonObject();
+        Path temporaryFile = null;
+        try {
+            JsonObject root = snapshot();
+            Path file = configFile().toPath();
+            Files.createDirectories(file.getParent());
+            temporaryFile = Files.createTempFile(file.getParent(), "config-", ".tmp");
+            try (Writer writer = Files.newBufferedWriter(temporaryFile)) {
+                GSON.toJson(root, writer);
+            }
+            try {
+                Files.move(temporaryFile, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temporaryFile, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (Exception e) {
+            dirty = true;
+            Flowing.LOGGER.warn("Failed to save flowing config", e);
+        } finally {
+            if (temporaryFile != null) {
+                try {
+                    Files.deleteIfExists(temporaryFile);
+                } catch (Exception e) {
+                    Flowing.LOGGER.warn("Failed to remove temporary config file", e);
+                }
+            }
+        }
+    }
 
+    private static JsonObject snapshot() {
+        JsonObject root = new JsonObject();
         JsonObject modules = new JsonObject();
         for (Module module : ModuleManager.getInstance().getModules()) {
             JsonObject moduleObject = new JsonObject();
@@ -166,34 +224,34 @@ public final class ConfigManager {
             }
         }
         root.add("components", components);
-
-        try {
-            File file = configFile();
-            Files.createDirectories(file.getParentFile().toPath());
-            try (Writer writer = Files.newBufferedWriter(file.toPath())) {
-                GSON.toJson(root, writer);
-            }
-        } catch (Exception e) {
-            Flowing.LOGGER.warn("Failed to save flowing config", e);
-        }
+        return root;
     }
 
     private static void applyModule(Module module, JsonObject object) {
-        if (object.has("enabled")) {
-            module.setEnabled(object.get("enabled").getAsBoolean());
-        }
         if (object.has("key")) {
-            module.setKey(object.get("key").getAsInt());
-        }
-        JsonObject settings = object.getAsJsonObject("settings");
-        if (settings == null) {
-            return;
-        }
-        for (Setting<?> setting : module.getSettings()) {
-            JsonElement value = settings.get(setting.getName());
-            if (value != null && value.isJsonPrimitive()) {
-                applySetting(setting, value);
+            try {
+                module.setKey(integerValue(object.get("key")));
+            } catch (Exception e) {
+                Flowing.LOGGER.warn("Skipping invalid config key for {}", module.getName(), e);
             }
+        }
+        JsonObject settings = objectValue(object.get("settings"));
+        if (settings != null) {
+            for (Setting<?> setting : module.getSettings()) {
+                JsonElement value = settings.get(setting.getName());
+                if (value != null) {
+                    try {
+                        applySetting(setting, value);
+                    } catch (Exception e) {
+                        Flowing.LOGGER.warn("Skipping invalid config setting {}.{}",
+                                module.getName(), setting.getName(), e);
+                    }
+                }
+            }
+        }
+        // onEnable must see the stored settings rather than their defaults.
+        if (object.has("enabled")) {
+            module.setEnabled(booleanValue(object.get("enabled")));
         }
     }
 
@@ -201,14 +259,50 @@ public final class ConfigManager {
     private static void applySetting(Setting<?> setting, JsonElement value) {
         Object current = setting.getValue();
         if (setting instanceof NumberSetting number && current instanceof Double) {
-            number.setNumber(value.getAsDouble()); // keeps clamp/snap semantics
+            number.setNumber(finiteNumber(value)); // keeps clamp/snap semantics
         } else if (current instanceof Boolean) {
-            ((Setting<Boolean>) setting).setValue(value.getAsBoolean());
+            ((Setting<Boolean>) setting).setValue(booleanValue(value));
         } else if (current instanceof Integer) {
-            ((Setting<Integer>) setting).setValue(value.getAsInt());
+            ((Setting<Integer>) setting).setValue(integerValue(value));
         } else if (current instanceof String) {
-            ((Setting<String>) setting).setValue(value.getAsString());
+            if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+                throw new IllegalArgumentException("Expected a string");
+            }
+            String mode = value.getAsString();
+            if (setting instanceof ModeSetting modeSetting && !modeSetting.getModes().contains(mode)) {
+                throw new IllegalArgumentException("Unknown setting mode");
+            }
+            ((Setting<String>) setting).setValue(mode);
         }
+    }
+
+    private static JsonObject objectValue(JsonElement value) {
+        return value instanceof JsonObject object ? object : null;
+    }
+
+    private static double finiteNumber(JsonElement value) {
+        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+            throw new IllegalArgumentException("Expected a number");
+        }
+        double number = value.getAsDouble();
+        if (!Double.isFinite(number)) {
+            throw new IllegalArgumentException("Expected a finite number");
+        }
+        return number;
+    }
+
+    private static int integerValue(JsonElement value) {
+        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+            throw new IllegalArgumentException("Expected an integer");
+        }
+        return value.getAsBigDecimal().intValueExact();
+    }
+
+    private static boolean booleanValue(JsonElement value) {
+        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean()) {
+            throw new IllegalArgumentException("Expected a boolean");
+        }
+        return value.getAsBoolean();
     }
 
     private static void writeComponent(JsonObject components, String name, double fx, double fy) {
@@ -219,6 +313,32 @@ public final class ConfigManager {
     }
 
     private static File configFile() {
-        return new File(Minecraft.getInstance().gameDirectory, "flowing/config.json");
+        if (profileFile == null) {
+            String appData = System.getenv("APPDATA");
+            File directory = appData != null && !appData.isBlank()
+                    ? new File(appData, "Flowing")
+                    : new File(System.getProperty("user.home"), "AppData/Roaming/Flowing");
+            String title = WindowTitle.get(Minecraft.getInstance().getWindow().getWindow());
+            profileFile = new File(directory, configName(title) + ".json");
+        }
+        return profileFile;
+    }
+
+    private static String configName(String title) {
+        String name = title == null ? "" : title.replaceAll("[<>:\"/\\\\|?*\\x00-\\x1F]", "_").strip();
+        // Leave room for the directory and extension, without cutting a surrogate pair.
+        if (name.length() > 160) {
+            int end = Character.isHighSurrogate(name.charAt(159)) ? 159 : 160;
+            name = name.substring(0, end);
+        }
+        name = name.replaceAll("[. ]+$", "");
+        if (name.isEmpty()) {
+            return "Minecraft";
+        }
+        String device = name.split("\\.", 2)[0].toUpperCase(Locale.ROOT);
+        if (device.matches("CON|PRN|AUX|NUL|COM[1-9\u00b9\u00b2\u00b3]|LPT[1-9\u00b9\u00b2\u00b3]")) {
+            name = "_" + name;
+        }
+        return name;
     }
 }

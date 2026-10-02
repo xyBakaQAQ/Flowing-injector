@@ -41,11 +41,14 @@ public class FlowingTransformer implements ClassFileTransformer {
             return null;
         }
         PatchEngine.PatchDef patch = patches.get(className);
+        if (patch == null) {
+            return null;
+        }
         // PatchController writes the gate with the @Patch (dotted) class name;
         // the transformer gets slash-separated names, so normalize before lookup.
         String gate = PatchController.PROPERTY_PREFIX + className.replace('/', '.');
-        if (patch == null || System.getProperty(gate) == null) {
-            return null; // not a target, or currently disabled (original bytes)
+        if (System.getProperty(gate) == null) {
+            return null; // currently disabled (original bytes)
         }
         try {
             ClassNode node = new ClassNode();

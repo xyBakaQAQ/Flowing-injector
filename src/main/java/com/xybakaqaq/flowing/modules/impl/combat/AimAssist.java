@@ -2,6 +2,7 @@ package com.xybakaqaq.flowing.modules.impl.combat;
 
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Player;
@@ -61,20 +62,22 @@ public class AimAssist extends Module {
     /** @return the nearest valid target inside the configured FOV cone, or null. */
     private LivingEntity selectTarget() {
         LivingEntity best = null;
+        double rangeSquared = range.getValue() * range.getValue();
         double bestDistance = Double.MAX_VALUE;
-        for (LivingEntity entity : TargetUtils.getTargets(range.getValue())) {
-            if (!acceptsType(entity)) {
+        float halfFov = fov.getValue().floatValue() * 0.5f;
+        float playerYaw = mc.player.getYRot();
+        for (Entity candidate : mc.level.entitiesForRendering()) {
+            if (!(candidate instanceof LivingEntity entity) || !acceptsType(entity)) {
                 continue;
             }
-            float yawDiff = Math.abs(Mth.wrapDegrees(rotationsTo(entity)[0] - mc.player.getYRot()));
-            if (yawDiff > fov.getValue() / 2) {
+            double distance = mc.player.distanceToSqr(entity);
+            if (distance > rangeSquared || distance >= bestDistance || !TargetUtils.isValid(entity)) continue;
+            float yawDiff = Math.abs(Mth.wrapDegrees(yawTo(entity) - playerYaw));
+            if (yawDiff > halfFov) {
                 continue;
             }
-            double distance = mc.player.distanceTo(entity);
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                best = entity;
-            }
+            bestDistance = distance;
+            best = entity;
         }
         return best;
     }
@@ -102,5 +105,10 @@ public class AimAssist extends Module {
         float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         float pitch = (float) -Math.toDegrees(Math.atan2(dy, horizontal));
         return new float[]{yaw, pitch};
+    }
+
+    private float yawTo(LivingEntity target) {
+        return (float) (Math.toDegrees(Math.atan2(target.getZ() - mc.player.getZ(),
+                target.getX() - mc.player.getX())) - 90.0);
     }
 }

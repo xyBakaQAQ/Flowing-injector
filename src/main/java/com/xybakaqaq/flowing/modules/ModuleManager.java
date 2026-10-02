@@ -2,7 +2,11 @@ package com.xybakaqaq.flowing.modules;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 import com.xybakaqaq.flowing.modules.impl.combat.AimAssist;
 import com.xybakaqaq.flowing.modules.impl.combat.AntiBots;
@@ -33,6 +37,12 @@ public class ModuleManager {
     private static final ModuleManager INSTANCE = new ModuleManager();
 
     private final List<Module> modules = new ArrayList<>();
+    private final List<Module> moduleView = Collections.unmodifiableList(modules);
+    private final Map<String, Module> modulesByName = new HashMap<>();
+    private final Map<Class<? extends Module>, Module> modulesByType = new HashMap<>();
+    private final Map<Category, List<Module>> modulesByCategory = new EnumMap<>(Category.class);
+    private final List<Module> preTickModules = new ArrayList<>();
+    private final List<Module> postTickModules = new ArrayList<>();
 
     private ModuleManager() {
         register(new Sprint());
@@ -59,6 +69,7 @@ public class ModuleManager {
         register(new Eagle());
         register(new InventoryHelper());
         register(new Camera());
+        modulesByCategory.replaceAll((category, group) -> List.copyOf(group));
     }
 
     public static ModuleManager getInstance() {
@@ -67,22 +78,28 @@ public class ModuleManager {
 
     private void register(Module module) {
         modules.add(module);
+        modulesByName.put(module.getName().toLowerCase(Locale.ROOT), module);
+        modulesByType.put(module.getClass(), module);
+        modulesByCategory.computeIfAbsent(module.getCategory(), category -> new ArrayList<>()).add(module);
+        (module.runsBeforeTick() ? preTickModules : postTickModules).add(module);
     }
 
     public List<Module> getModules() {
-        return Collections.unmodifiableList(modules);
+        return moduleView;
+    }
+
+    public List<Module> getModules(Category category) {
+        return modulesByCategory.getOrDefault(category, List.of());
     }
 
     public Module getModule(String name) {
-        for (Module module : modules) {
-            if (module.getName().equalsIgnoreCase(name)) {
-                return module;
-            }
-        }
-        return null;
+        return name == null ? null : modulesByName.get(name.toLowerCase(Locale.ROOT));
     }
 
     public <T extends Module> T getModule(Class<T> type) {
+        Module exact = modulesByType.get(type);
+        if (exact != null) return type.cast(exact);
+        // Retain superclass queries such as getModule(Module.class).
         for (Module module : modules) {
             if (type.isInstance(module)) {
                 return type.cast(module);
@@ -92,8 +109,8 @@ public class ModuleManager {
     }
 
     public void onTick() {
-        for (Module module : modules) {
-            if (module.isEnabled() && !module.runsBeforeTick()) {
+        for (Module module : postTickModules) {
+            if (module.isEnabled()) {
                 module.onTick();
             }
         }
@@ -101,8 +118,8 @@ public class ModuleManager {
 
     /** Ticks modules that must run before the movement packet is sent. */
     public void onPreTick() {
-        for (Module module : modules) {
-            if (module.isEnabled() && module.runsBeforeTick()) {
+        for (Module module : preTickModules) {
+            if (module.isEnabled()) {
                 module.onTick();
             }
         }

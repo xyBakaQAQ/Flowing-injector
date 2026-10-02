@@ -1,9 +1,5 @@
 package com.xybakaqaq.flowing.utils;
 
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.List;
-
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
@@ -14,7 +10,7 @@ import com.xybakaqaq.flowing.modules.impl.combat.Teams;
 
 /**
  * Shared target filtering and selection for combat modules: validity checks
- * (alive, not self, not spectator, not a bot) and nearest-first selection.
+ * (alive, not self, not spectator, not a bot) and crosshair selection.
  */
 public final class TargetUtils {
     private static final Minecraft mc = Minecraft.getInstance();
@@ -34,21 +30,6 @@ public final class TargetUtils {
             return false;
         }
         return !AntiBots.isBot(entity) && !Teams.isTeammate(entity);
-    }
-
-    /** @return valid living targets within {@code range}, sorted nearest-first. */
-    public static List<LivingEntity> getTargets(double range) {
-        List<LivingEntity> targets = new ArrayList<>();
-        if (mc.level == null || mc.player == null) {
-            return targets;
-        }
-        for (Entity entity : mc.level.entitiesForRendering()) {
-            if (isValid(entity) && mc.player.distanceTo(entity) <= range) {
-                targets.add((LivingEntity) entity);
-            }
-        }
-        targets.sort(Comparator.comparingDouble(e -> e.distanceTo(mc.player)));
-        return targets;
     }
 
     /** @return the entity under the crosshair when it is a valid target, or null. */

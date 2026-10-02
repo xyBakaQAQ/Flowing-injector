@@ -43,6 +43,7 @@ public final class NotificationOverlay {
     }
 
     public static synchronized void render(GuiGraphics graphics) {
+        if (notices.isEmpty()) return;
         Minecraft mc = Minecraft.getInstance();
         long now = System.nanoTime();
         notices.removeIf(notice -> now - notice.created >= DURATION);

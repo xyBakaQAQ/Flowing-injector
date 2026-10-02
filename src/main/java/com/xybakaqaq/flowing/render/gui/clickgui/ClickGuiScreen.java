@@ -75,7 +75,7 @@ public class ClickGuiScreen extends UiScreen {
 
         int index = 0;
         for (Category category : Category.values()) {
-            List<Module> modules = modulesIn(category);
+            List<Module> modules = ModuleManager.getInstance().getModules(category);
             if (modules.isEmpty()) {
                 continue;
             }
@@ -150,16 +150,6 @@ public class ClickGuiScreen extends UiScreen {
 
     private void rebuild() {
         root = build();
-    }
-
-    private static List<Module> modulesIn(Category category) {
-        List<Module> list = new ArrayList<>();
-        for (Module module : ModuleManager.getInstance().getModules()) {
-            if (module.getCategory() == category) {
-                list.add(module);
-            }
-        }
-        return list;
     }
 
     @Override

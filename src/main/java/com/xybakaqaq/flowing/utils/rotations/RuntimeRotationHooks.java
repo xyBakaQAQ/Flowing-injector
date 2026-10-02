@@ -20,6 +20,7 @@ public final class RuntimeRotationHooks {
     private static final String RENDERER = "net.minecraft.client.renderer.GameRenderer";
     private static final ThreadLocal<Deque<Snapshot>> MOTION = ThreadLocal.withInitial(ArrayDeque::new);
     private static final ThreadLocal<Deque<Snapshot>> PICK = ThreadLocal.withInitial(ArrayDeque::new);
+    private static final Snapshot INACTIVE_SNAPSHOT = new Snapshot(null, false);
 
     private RuntimeRotationHooks() {}
 
@@ -48,7 +49,7 @@ public final class RuntimeRotationHooks {
     private static Object preTick(Object value) {
         LocalPlayer player = (LocalPlayer) value;
         Rotation rotation = RotationManager.getSentRotation();
-        Snapshot saved = new Snapshot(player, rotation != null);
+        Snapshot saved = rotation != null ? new Snapshot(player, true) : INACTIVE_SNAPSHOT;
         MOTION.get().push(saved);
         if (saved.active) setRotation(player, rotation);
         return false;
@@ -105,7 +106,7 @@ public final class RuntimeRotationHooks {
         Entity camera = Minecraft.getInstance().getCameraEntity();
         Rotation rotation = RotationManager.getSentRotation();
         boolean active = rotation != null && camera != null && camera == Minecraft.getInstance().player;
-        Snapshot saved = new Snapshot(camera, active);
+        Snapshot saved = active ? new Snapshot(camera, true) : INACTIVE_SNAPSHOT;
         PICK.get().push(saved);
         if (active) {
             Rotation previous = RotationManager.getPrevAnimationRotation();

@@ -11,7 +11,6 @@ import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
-import com.xybakaqaq.flowing.utils.RenderUtils;
 import com.xybakaqaq.flowing.render.gui.notifications.NotificationOverlay;
 
 /**
@@ -27,6 +26,20 @@ public class HUD extends Module {
 
     private final BooleanSetting background = addSetting(new BooleanSetting("Background", true));
     private final BooleanSetting notifications = addSetting(new BooleanSetting("Notifications", true));
+    private static final Comparator<Entry> WIDTH_ORDER = Comparator.comparingInt((Entry entry) -> entry.width).reversed();
+    private final List<Entry> entries = new ArrayList<>();
+    private final List<Entry> enabledEntries = new ArrayList<>();
+    private static final class Entry {
+        final Module module;
+        final String name;
+        int width;
+        boolean enabled;
+
+        Entry(Module module) {
+            this.module = module;
+            this.name = module.getName();
+        }
+    }
 
     public HUD() {
         super("HUD", "Shows the enabled module list on screen", Category.RENDER);
@@ -42,26 +55,39 @@ public class HUD extends Module {
         else NotificationOverlay.clear();
 
         Font font = mc.font;
-        List<Module> enabled = new ArrayList<>();
-        for (Module module : ModuleManager.getInstance().getModules()) {
-            if (module.isEnabled()) {
-                enabled.add(module);
+        if (entries.isEmpty()) {
+            for (Module module : ModuleManager.getInstance().getModules()) entries.add(new Entry(module));
+        }
+        boolean layoutChanged = false;
+        for (Entry entry : entries) {
+            boolean enabled = entry.module.isEnabled();
+            int width = enabled ? font.width(entry.name) : entry.width;
+            if (entry.enabled != enabled || entry.width != width) {
+                entry.enabled = enabled;
+                entry.width = width;
+                layoutChanged = true;
             }
         }
-        if (enabled.isEmpty()) {
+        if (layoutChanged) {
+            enabledEntries.clear();
+            for (Entry entry : entries) {
+                if (entry.enabled) enabledEntries.add(entry);
+            }
+            // Remeasuring widths still catches resource-pack font changes.
+            enabledEntries.sort(WIDTH_ORDER);
+        }
+        if (enabledEntries.isEmpty()) {
             return;
         }
-        // Longest name on top, like a typical arraylist HUD
-        enabled.sort(Comparator.comparingInt(module -> -font.width(module.getName())));
 
         int rightEdge = mc.getWindow().getGuiScaledWidth() - MARGIN;
         int y = MARGIN;
-        for (Module module : enabled) {
+        for (Entry entry : enabledEntries) {
             if (background.isEnabled()) {
-                guiGraphics.fill(rightEdge - font.width(module.getName()) - 2, y - 1, rightEdge + 2,
+                guiGraphics.fill(rightEdge - entry.width - 2, y - 1, rightEdge + 2,
                         y + font.lineHeight + 1, BACKGROUND_COLOR);
             }
-            RenderUtils.drawRightAlignedString(guiGraphics, font, module.getName(), rightEdge, y, TEXT_COLOR);
+            guiGraphics.drawString(font, entry.name, rightEdge - entry.width, y, TEXT_COLOR);
             y += font.lineHeight + LINE_SPACING;
         }
     }
