@@ -6,18 +6,16 @@ import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
-import com.xybakaqaq.flowing.network.PacketInterceptor;
-import com.xybakaqaq.flowing.utils.KeyUtil;
-import com.xybakaqaq.flowing.utils.ScaffoldMovementPlanner;
-import com.xybakaqaq.flowing.utils.ScaffoldPlacementSearch;
+import com.xybakaqaq.flowing.utils.input.KeyUtil;
+import com.xybakaqaq.flowing.utils.scaffold.ScaffoldMovementPlanner;
+import com.xybakaqaq.flowing.utils.scaffold.ScaffoldPlacementSearch;
 import com.xybakaqaq.flowing.utils.rotations.MovementFix;
 import com.xybakaqaq.flowing.utils.rotations.Rotation;
 import com.xybakaqaq.flowing.utils.rotations.RotationManager;
-import com.xybakaqaq.flowing.utils.rotations.ScaffoldRotationState;
+import com.xybakaqaq.flowing.utils.scaffold.ScaffoldRotationState;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
-import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
@@ -29,6 +27,10 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
+
+import java.util.HashMap;
+import java.util.function.BiPredicate;
+import java.util.function.Predicate;
 
 /** Places full, stable blocks beneath the player through vanilla interaction/prediction. */
 public class Scaffold extends Module {
@@ -135,14 +137,23 @@ public class Scaffold extends Module {
         Vec3 predicted = planner.update(mc.player, mc.level, movementDirection(), y,
                 prediction.isEnabled(), bootstrapBackoff.getValue(), predictionCutoff.getValue(),
                 warmupPlacements.getValue().intValue());
-        Placement placement = findPlacement(y, predicted);
+        Placement placement = findPlacement(y, predicted, false);
+        if (planner.needsRescue(mc.player, mc.level)) {
+            // Actual momentum can carry us away from the bridge line, especially after knockback.
+            int rescueY = Math.min(y, Mth.floor(mc.player.getY()) - 1);
+            Placement rescue = findPlacement(rescueY, mc.player.position(), true);
+            if (rescue != null) placement = rescue;
+        }
         if (placement != null) {
             if (rotations.isEnabled()) {
                 rotationState.refresh(placement.rotation, mc.player.tickCount, ticksUntilReset.getValue().intValue());
             }
         }
         maintainRotation();
-        Rotation aim = rotations.isEnabled() ? RotationManager.advanceForPlacement() : Rotation.player();
+        if (rotations.isEnabled()) RotationManager.advanceForPlacement();
+        // A prepared angle reaches the server through vanilla's next movement packet.
+        // Click only with an angle already sent; do not inject a second movement in this tick.
+        Rotation aim = placementRotation();
         if (placement != null) {
             BlockHitResult hit = aim == null ? null : rayTrace(aim);
             if (matches(hit, placement) && mc.player.tickCount >= nextPlaceTick) {
@@ -150,29 +161,18 @@ public class Scaffold extends Module {
                 ItemStack stack = mc.player.getItemInHand(placement.hand);
                 var context = new BlockPlaceContext(mc.player, placement.hand, stack, hit);
                 if (context.canPlace() && context.getClickedPos().equals(placement.target)) {
-                    if (rotations.isEnabled()) sendPlacementRotation(aim);
                     var result = mc.gameMode.useItemOn(mc.player, placement.hand, hit);
                     if (result.consumesAction()) {
                         if (!mc.level.getBlockState(placement.target).canBeReplaced()) {
                             planner.trackPlaced(placement.target, mc.player.position());
                         }
                         if (swing.isEnabled()) mc.player.swing(placement.hand);
+                        nextPlaceTick = mc.player.tickCount + delay.getValue().intValue() + 1;
                     }
-                    nextPlaceTick = mc.player.tickCount + delay.getValue().intValue() + 1;
                 }
             }
         }
         updateEdgeSneak();
-    }
-
-    private void sendPlacementRotation(Rotation rotation) {
-        Rotation lastSent = RotationManager.getLastSentRotation();
-        if (lastSent != null && lastSent.distanceTo(rotation) <= 1.0E-6) return;
-        // Flush the exact ray-tested angle before the placement packet reaches the server.
-        PacketInterceptor.sendSilently(new ServerboundMovePlayerPacket.PosRot(
-                mc.player.getX(), mc.player.getY(), mc.player.getZ(), rotation.yaw(), rotation.pitch(),
-                mc.player.onGround(), mc.player.horizontalCollision));
-        RotationManager.markSent(rotation);
     }
 
     private void maintainRotation() {
@@ -190,33 +190,46 @@ public class Scaffold extends Module {
                 : movementFix.is("Strict") ? MovementFix.STRICT : MovementFix.SILENT;
     }
 
-    private Placement findPlacement(int y, Vec3 predicted) {
+    private Placement findPlacement(int y, Vec3 predicted, boolean rescue) {
         Rotation reference = rotations.isEnabled() ? RotationManager.getLastSentRotation() : Rotation.player();
         if (reference == null) reference = Rotation.player();
-        // A future eye prepares the rotation. The actual eye is used only in onTick's click check.
-        Vec3 predictedEyes = predicted.add(0, mc.player.getEyeHeight(), 0);
-        var slots = new java.util.HashMap<BlockPos, Integer>();
-        var plan = ScaffoldPlacementSearch.find(mc.level, predicted, predictedEyes, y, planner.line(),
-                reference, rotationMode.getValue(), CollisionContext.of(mc.player), mc.player.blockInteractionRange(),
-                target -> {
-                    if (mc.level.isOutsideBuildHeight(target) || !mc.level.getWorldBorder().isWithinBounds(target)
-                            || !mc.level.getBlockState(target).canBeReplaced()) return false;
-                    int slot = findBlockSlot(target);
-                    if (slot == -1) return false;
-                    slots.put(target, slot);
-                    return true;
-                }, (target, hit) -> {
-                    if (mc.level.getBlockState(hit.getBlockPos()).getMenuProvider(mc.level, hit.getBlockPos()) != null) return false;
-                    int slot = slots.get(target);
-                    InteractionHand hand = slot == -2 ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
-                    ItemStack stack = slot == -2 ? mc.player.getOffhandItem() : mc.player.getInventory().getItem(slot);
-                    var context = new BlockPlaceContext(mc.player, hand, stack, hit);
-                    return context.canPlace() && context.getClickedPos().equals(target);
-                });
+        // Future eyes prepare smooth aiming; emergency candidates must be clickable by the live eye.
+        Vec3 eyes = rescue ? mc.player.getEyePosition() : predicted.add(0, mc.player.getEyeHeight(), 0);
+        var slots = new HashMap<BlockPos, Integer>();
+        Predicate<BlockPos> allowedTarget = target -> {
+            if (mc.level.isOutsideBuildHeight(target) || !mc.level.getWorldBorder().isWithinBounds(target)
+                    || !mc.level.getBlockState(target).canBeReplaced()) return false;
+            int slot = findBlockSlot(target);
+            if (slot == -1) return false;
+            slots.put(target, slot);
+            return true;
+        };
+        BiPredicate<BlockPos, BlockHitResult> allowedClick = (target, hit) -> {
+            if (mc.level.getBlockState(hit.getBlockPos()).getMenuProvider(mc.level, hit.getBlockPos()) != null) return false;
+            int slot = slots.get(target);
+            InteractionHand hand = slot == -2 ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+            ItemStack stack = slot == -2 ? mc.player.getOffhandItem() : mc.player.getInventory().getItem(slot);
+            var context = new BlockPlaceContext(mc.player, hand, stack, hit);
+            return context.canPlace() && context.getClickedPos().equals(target);
+        };
+        Rotation sent = placementRotation();
+        BlockHitResult liveHit = rescue && sent != null ? rayTrace(sent) : null;
+        var plan = rescue
+                ? ScaffoldPlacementSearch.findRescue(mc.level, predicted, mc.player.getDeltaMovement(), eyes, y,
+                        mc.player.getBbWidth() * 0.5, reference, rotationMode.getValue(),
+                        CollisionContext.of(mc.player), mc.player.blockInteractionRange(), allowedTarget, allowedClick,
+                        candidate -> matches(liveHit, candidate.hit()) && allowedClick.test(candidate.target(), liveHit))
+                : ScaffoldPlacementSearch.find(mc.level, predicted, eyes, y, planner.line(), reference,
+                        rotationMode.getValue(), CollisionContext.of(mc.player), mc.player.blockInteractionRange(),
+                        allowedTarget, allowedClick);
         if (plan == null) return null;
         int slot = slots.get(plan.target());
         return new Placement(plan.target(), plan.hit(), plan.rotation(), slot,
                 slot == -2 ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND);
+    }
+
+    private Rotation placementRotation() {
+        return rotations.isEnabled() ? RotationManager.getLastSentRotation() : Rotation.player();
     }
 
     private int findBlockSlot(BlockPos target) {
@@ -252,9 +265,13 @@ public class Scaffold extends Module {
     }
 
     private boolean matches(BlockHitResult hit, Placement placement) {
+        return matches(hit, placement.hit);
+    }
+
+    private boolean matches(BlockHitResult hit, BlockHitResult expected) {
         return hit != null && hit.getType() == HitResult.Type.BLOCK && !hit.isInside()
-                && hit.getBlockPos().equals(placement.hit.getBlockPos())
-                && hit.getDirection() == placement.hit.getDirection();
+                && hit.getBlockPos().equals(expected.getBlockPos())
+                && hit.getDirection() == expected.getDirection();
     }
 
     private void selectSlot(int slot) {

@@ -1,4 +1,4 @@
-package com.xybakaqaq.flowing.utils;
+package com.xybakaqaq.flowing.utils.combat;
 
 /** Input-time cooldown used by Velocity's LiquidBounce-style JumpReset mode. */
 public final class JumpResetState {

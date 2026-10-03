@@ -25,7 +25,7 @@ import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
-import com.xybakaqaq.flowing.utils.TargetUtils;
+import com.xybakaqaq.flowing.utils.combat.TargetUtils;
 import com.xybakaqaq.flowing.utils.rotations.Rotation;
 import com.xybakaqaq.flowing.utils.rotations.RotationManager;
 import com.xybakaqaq.flowing.utils.rotations.MovementFix;
@@ -33,7 +33,7 @@ import com.xybakaqaq.flowing.utils.rotations.MovementFix;
 /**
  * KillAura, ported from OpenZen with Grim-safe constraints: silent-rotation
  * combat with target switching, 1.8/1.9 delay modes and keep-sprint. Attack
- * reach is capped at vanilla's 3.0 and every swing is gated on the silent
+ * reach is capped at vanilla's 3.0 and every swing is gated on the active
  * rotation's ray actually intersecting the hitbox (Grim Hitboxes). Attacks go
  * out on the pre-tick (Grim Post).
  */
@@ -53,6 +53,9 @@ public class KillAura extends Module {
     private final NumberSetting switchDelay = addSetting(new NumberSetting("SwitchDelay", 1, 1, 10, 1));
     private final BooleanSetting multiAttack = addSetting(new BooleanSetting("MultiAttack", false));
     private final BooleanSetting keepSprint = addSetting(new BooleanSetting("KeepSprint", true));
+    private final BooleanSetting rotations = addSetting(new BooleanSetting("Rotations", true));
+    private final NumberSetting horizontalTurnSpeed = addSetting(new NumberSetting("HorizontalTurnSpeed", 180, 1, 180, 1));
+    private final NumberSetting verticalTurnSpeed = addSetting(new NumberSetting("VerticalTurnSpeed", 180, 1, 180, 1));
     private final ModeSetting movementFix = addSetting(new ModeSetting("MovementFix", "Silent", "Off", "Strict", "Silent"));
     private final NumberSetting hurtTime = addSetting(new NumberSetting("HurtTime", 10, 0, 10, 1));
     private final NumberSetting fov = addSetting(new NumberSetting("FOV", 360, 10, 360, 1));
@@ -71,9 +74,15 @@ public class KillAura extends Module {
         for (var setting : List.of(players, mobs, animals, invisible, aimRange, fov)) {
             setting.inGroup("Targets");
         }
-        for (var setting : List.of(delayMode, minAps, maxAps, keepSprint, movementFix, hurtTime)) {
+        for (var setting : List.of(delayMode, minAps, maxAps, keepSprint, hurtTime)) {
             setting.inGroup("Attack");
         }
+        for (var setting : List.of(rotations, horizontalTurnSpeed, verticalTurnSpeed, movementFix)) {
+            setting.inGroup("Rotation");
+        }
+        horizontalTurnSpeed.visibleWhen(rotations::isEnabled);
+        verticalTurnSpeed.visibleWhen(rotations::isEnabled);
+        movementFix.visibleWhen(rotations::isEnabled);
         for (var setting : List.of(priority, switchSize, switchDelay, multiAttack)) {
             setting.inGroup("Switching");
         }
@@ -118,16 +127,6 @@ public class KillAura extends Module {
         }
 
         updateTargets();
-
-        // aim at the current switch target with an instant (GCD-snapped) rotation
-        Rotation aimRotation = null;
-        if (target != null) {
-            aimRotation = rotationToClosestPoint(target);
-            MovementFix correction = movementFix.is("Off") ? MovementFix.OFF
-                    : movementFix.is("Strict") ? MovementFix.STRICT : MovementFix.SILENT;
-            RotationManager.setTarget(aimRotation, 180.0f, 180.0f, 0, correction);
-        }
-
         if (targetList.isEmpty()) {
             target = null;
             return;
@@ -150,9 +149,18 @@ public class KillAura extends Module {
         }
         target = targetList.get(targetIndex);
 
-        // only swing once the silent rotation's ray actually hits the hitbox
-        Rotation sent = RotationManager.getSentRotation();
-        if (aimRotation == null || sent == null || !rotationHits(target, sent)) {
+        // Select before aiming so acquisition and switching never rotate toward an old target.
+        if (rotations.isEnabled()) {
+            MovementFix correction = movementFix.is("Off") ? MovementFix.OFF
+                    : movementFix.is("Strict") ? MovementFix.STRICT : MovementFix.SILENT;
+            RotationManager.setLinearTarget(rotationToClosestPoint(target),
+                    horizontalTurnSpeed.getValue().floatValue(), verticalTurnSpeed.getValue().floatValue(),
+                    0, correction);
+        }
+
+        // Slower turns must still intersect the hitbox; with rotations off use the camera ray.
+        Rotation sent = attackRotation();
+        if (sent == null || !rotationHits(target, sent)) {
             return;
         }
 
@@ -197,14 +205,13 @@ public class KillAura extends Module {
                 if (reachDistance(entity) > ATTACK_REACH) {
                     continue;
                 }
-                attackEntity(entity);
-                if (++attacked >= 2) {
+                if (attackEntity(entity) && ++attacked >= 2) {
                     break;
                 }
             }
         } else {
-            // the raytrace runs with the silent rotation (GameRendererPatch)
-            HitResult hitResult = mc.hitResult;
+            // GameRendererPatch's pick follows silent rotation; camera mode checks the selected target directly.
+            HitResult hitResult = rotations.isEnabled() ? mc.hitResult : null;
             if (hitResult != null && hitResult.getType() == HitResult.Type.ENTITY) {
                 attackEntity(((EntityHitResult) hitResult).getEntity());
             } else if (target != null && reachDistance(target) <= ATTACK_REACH) {
@@ -213,9 +220,13 @@ public class KillAura extends Module {
         }
     }
 
-    private void attackEntity(Entity entity) {
+    private boolean attackEntity(Entity entity) {
         if (mc.player == null || mc.gameMode == null) {
-            return;
+            return false;
+        }
+        Rotation rotation = attackRotation();
+        if (rotation == null || reachDistance(entity) > ATTACK_REACH || !rotationHits(entity, rotation)) {
+            return false;
         }
         attackTimes++;
         mc.gameMode.attack(mc.player, entity);
@@ -227,6 +238,11 @@ public class KillAura extends Module {
         if (delayMode.is("1.9")) {
             sprintCounter = (int) mc.player.getCurrentItemAttackStrengthDelay();
         }
+        return true;
+    }
+
+    private Rotation attackRotation() {
+        return rotations.isEnabled() ? RotationManager.getSentRotation() : Rotation.player();
     }
 
     // ---- targeting ----
@@ -248,9 +264,12 @@ public class KillAura extends Module {
         }
         int limit = (int) Math.min(possible.size(), switchSize.getValue().intValue());
         targetList.addAll(possible.subList(0, limit));
-        if (target != null && !targetList.contains(target)) {
-            target = targetList.isEmpty() ? null : targetList.get(0);
+        int currentIndex = targetList.indexOf(target);
+        if (currentIndex < 0) {
             targetIndex = 0;
+            target = targetList.isEmpty() ? null : targetList.get(0);
+        } else {
+            targetIndex = currentIndex;
         }
     }
 

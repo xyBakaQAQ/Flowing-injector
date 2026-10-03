@@ -1,4 +1,4 @@
-package com.xybakaqaq.flowing.utils;
+package com.xybakaqaq.flowing.utils.scaffold;
 
 import java.util.List;
 import java.util.ArrayList;
@@ -21,7 +21,7 @@ public final class ScaffoldGeometry {
                 for (int dz = -1; dz <= 1; dz++) targets.add(base.offset(dx, dy, dz));
             }
         }
-        Vec3 reference = new Vec3(predicted.x, blockY + 0.5, predicted.z);
+        Vec3 reference = predicted;
         targets.sort(Comparator.<BlockPos>comparingDouble(pos -> {
             Vec3 center = Vec3.atCenterOf(pos);
             if (line == null) return center.distanceToSqr(reference);
@@ -31,6 +31,45 @@ public final class ScaffoldGeometry {
         }).thenComparingDouble(pos -> Vec3.atCenterOf(pos).distanceToSqr(reference))
                 .thenComparingInt(BlockPos::getX).thenComparingInt(BlockPos::getZ));
         return targets;
+    }
+
+    /** Prefer blocks that can catch the actual foot path, keeping adjacent bridge steps as a fallback. */
+    public static List<BlockPos> rescueTargets(Vec3 position, Vec3 velocity, int blockY, double halfWidth) {
+        BlockPos base = BlockPos.containing(position.x, blockY, position.z);
+        Vec3 next = position.add(velocity.x, 0, velocity.z);
+        Vec3 afterNext = position.add(velocity.x * 2, 0, velocity.z * 2);
+        List<BlockPos> targets = new ArrayList<>(50);
+        for (int dy = 0; dy >= -1; dy--) {
+            for (int dx = -2; dx <= 2; dx++) {
+                for (int dz = -2; dz <= 2; dz++) targets.add(base.offset(dx, dy, dz));
+            }
+        }
+        targets.sort(Comparator.<BlockPos>comparingInt(pos -> {
+            if (pos.getY() + 1 > position.y + 1.0E-7) return 2;
+            return rescueOverlap(pos, position, next, afterNext, halfWidth) > 1.0E-7 ? 0 : 1;
+        }).thenComparingInt(pos -> -pos.getY())
+                .thenComparingDouble(pos -> -rescueOverlap(pos, position, next, afterNext, halfWidth))
+                .thenComparingDouble(pos -> Math.min(horizontalDistanceSquared(pos, position),
+                        Math.min(horizontalDistanceSquared(pos, next), horizontalDistanceSquared(pos, afterNext))))
+                .thenComparingInt(BlockPos::getX).thenComparingInt(BlockPos::getZ));
+        return targets;
+    }
+
+    private static double rescueOverlap(BlockPos pos, Vec3 current, Vec3 next, Vec3 afterNext, double halfWidth) {
+        return Math.max(footOverlap(pos, current, halfWidth),
+                Math.max(footOverlap(pos, next, halfWidth) * 0.75, footOverlap(pos, afterNext, halfWidth) * 0.5));
+    }
+
+    private static double footOverlap(BlockPos pos, Vec3 feet, double halfWidth) {
+        double x = Math.min(feet.x + halfWidth, pos.getX() + 1) - Math.max(feet.x - halfWidth, pos.getX());
+        double z = Math.min(feet.z + halfWidth, pos.getZ() + 1) - Math.max(feet.z - halfWidth, pos.getZ());
+        return x > 0 && z > 0 ? x * z : 0;
+    }
+
+    private static double horizontalDistanceSquared(BlockPos pos, Vec3 point) {
+        double x = pos.getX() + 0.5 - point.x;
+        double z = pos.getZ() + 0.5 - point.z;
+        return x * x + z * z;
     }
 
     /** Trim the face edges and offer stable ray-projected and sampled points. */

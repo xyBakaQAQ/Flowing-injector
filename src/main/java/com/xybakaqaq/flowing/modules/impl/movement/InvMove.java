@@ -24,8 +24,8 @@ import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
-import com.xybakaqaq.flowing.utils.MoveUtil;
-import com.xybakaqaq.flowing.utils.DeferredActionQueue;
+import com.xybakaqaq.flowing.utils.movement.MoveUtil;
+import com.xybakaqaq.flowing.utils.movement.DeferredActionQueue;
 import com.xybakaqaq.flowing.network.PacketInterceptor;
 
 /**

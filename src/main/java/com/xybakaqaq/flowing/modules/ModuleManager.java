@@ -15,6 +15,7 @@ import com.xybakaqaq.flowing.modules.impl.combat.Teams;
 import com.xybakaqaq.flowing.modules.impl.combat.Trigger;
 import com.xybakaqaq.flowing.modules.impl.combat.Velocity;
 import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
+import com.xybakaqaq.flowing.modules.impl.movement.Speed;
 import com.xybakaqaq.flowing.modules.impl.movement.Sprint;
 import com.xybakaqaq.flowing.modules.impl.player.AutoPlace;
 import com.xybakaqaq.flowing.modules.impl.player.AutoTool;
@@ -46,6 +47,7 @@ public class ModuleManager {
 
     private ModuleManager() {
         register(new Sprint());
+        register(new Speed());
         register(new FullBright());
         register(new HUD());
         register(new ClickGUI());

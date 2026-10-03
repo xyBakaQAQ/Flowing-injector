@@ -13,7 +13,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.impl.render.Keystrokes;
-import com.xybakaqaq.flowing.utils.DragState;
+import com.xybakaqaq.flowing.utils.render.DragState;
 
 /**
  * On-screen key display (the {@code Keystrokes} module): movement keys and mouse buttons that light
@@ -49,11 +49,11 @@ public final class KeystrokesWidget {
 
         List<Cap> caps = new ArrayList<>();
         int row = 0;
-        caps.add(new Cap("W", KEY + PAD, row, KEY, () -> mc.options.keyUp.isDown()));
+        caps.add(new Cap("W", KEY + PAD, row, KEY, mc.options.keyUp::isDown));
         row += KEY + PAD;
-        caps.add(new Cap("A", 0, row, KEY, () -> mc.options.keyLeft.isDown()));
-        caps.add(new Cap("S", KEY + PAD, row, KEY, () -> mc.options.keyDown.isDown()));
-        caps.add(new Cap("D", (KEY + PAD) * 2, row, KEY, () -> mc.options.keyRight.isDown()));
+        caps.add(new Cap("A", 0, row, KEY, mc.options.keyLeft::isDown));
+        caps.add(new Cap("S", KEY + PAD, row, KEY, mc.options.keyDown::isDown));
+        caps.add(new Cap("D", (KEY + PAD) * 2, row, KEY, mc.options.keyRight::isDown));
         row += KEY + PAD;
         int wide = KEY + (KEY + PAD) / 2;
         boolean leftDown = mouseDown(GLFW.GLFW_MOUSE_BUTTON_LEFT);
@@ -64,11 +64,11 @@ public final class KeystrokesWidget {
         rightWasDown = rightDown;
         row += KEY + PAD;
         if (keystrokes.showSpace()) {
-            caps.add(new Cap("SPACE", 0, row, (KEY + PAD) * 3 - PAD, () -> mc.options.keyJump.isDown()));
+            caps.add(new Cap("SPACE", 0, row, (KEY + PAD) * 3 - PAD, mc.options.keyJump::isDown));
             row += KEY + PAD;
         }
         if (keystrokes.showShift()) {
-            caps.add(new Cap("SHIFT", 0, row, (KEY + PAD) * 3 - PAD, () -> mc.options.keyShift.isDown()));
+            caps.add(new Cap("SHIFT", 0, row, (KEY + PAD) * 3 - PAD, mc.options.keyShift::isDown));
             row += KEY + PAD;
         }
 
@@ -104,11 +104,7 @@ public final class KeystrokesWidget {
         if (down && !wasDown) {
             clicks.add(now);
         }
-        for (Iterator<Long> it = clicks.iterator(); it.hasNext(); ) {
-            if (now - it.next() > 1000) {
-                it.remove();
-            }
-        }
+        clicks.removeIf(aLong -> now - aLong > 1000);
         return name + " " + clicks.size();
     }
 

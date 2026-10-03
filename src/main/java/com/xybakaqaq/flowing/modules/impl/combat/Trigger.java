@@ -12,7 +12,7 @@ import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
-import com.xybakaqaq.flowing.utils.TargetUtils;
+import com.xybakaqaq.flowing.utils.combat.TargetUtils;
 
 /**
  * Triggerbot: automatically attacks the entity under the crosshair at a

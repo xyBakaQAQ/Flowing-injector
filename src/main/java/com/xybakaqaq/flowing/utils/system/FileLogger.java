@@ -1,4 +1,4 @@
-package com.xybakaqaq.flowing.utils;
+package com.xybakaqaq.flowing.utils.system;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;

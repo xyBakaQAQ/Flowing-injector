@@ -11,7 +11,7 @@ import net.minecraft.client.gui.components.ChatComponent;
 
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
-import com.xybakaqaq.flowing.utils.DragState;
+import com.xybakaqaq.flowing.utils.render.DragState;
 
 /**
  * The replacement for the vanilla chat message list (the {@code Chat} module): the wrapped lines
@@ -98,7 +98,7 @@ public final class ChatWidget {
     private static float fade(int tickDelta) {
         double t = 1.0 - tickDelta / (double) FADE_TICKS;
         t *= 10.0;
-        t = Math.max(0.0, Math.min(1.0, t));
+        t = Math.clamp(t, 0.0, 1.0);
         return (float) (t * t);
     }
 

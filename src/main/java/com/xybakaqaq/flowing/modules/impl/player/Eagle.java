@@ -7,9 +7,9 @@ import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
-import com.xybakaqaq.flowing.utils.InventoryUtils;
-import com.xybakaqaq.flowing.utils.KeyUtil;
-import com.xybakaqaq.flowing.utils.MoveUtil;
+import com.xybakaqaq.flowing.utils.inventory.InventoryUtils;
+import com.xybakaqaq.flowing.utils.input.KeyUtil;
+import com.xybakaqaq.flowing.utils.movement.MoveUtil;
 
 /**
  * Eagle: sneaks automatically at block edges while bridging.

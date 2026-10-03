@@ -15,6 +15,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import org.lwjgl.glfw.GLFW;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
@@ -22,7 +23,7 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.ClickType;
-import net.minecraft.world.inventory.MenuType;
+import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 
@@ -30,9 +31,11 @@ import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
+import com.xybakaqaq.flowing.modules.settings.ColorSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
-import com.xybakaqaq.flowing.utils.InventoryUtils;
+import com.xybakaqaq.flowing.modules.settings.Setting;
+import com.xybakaqaq.flowing.utils.inventory.InventoryUtils;
 
 /**
  * InventoryHelper: chest stealer, auto-armor, hotbar layout and garbage
@@ -40,8 +43,6 @@ import com.xybakaqaq.flowing.utils.InventoryUtils;
  * Flowing. Bound to J by default.
  */
 public class InventoryHelper extends Module {
-    private static final int USEFUL_COLOR = 0x5000FF00;
-    private static final int GARBAGE_COLOR = 0x50FF0000;
     private static final double SCORE_EPSILON = 0.0001D;
 
     private final ModeSetting mode = addSetting(new ModeSetting("Mode", "Visual", "Visual", "Manual", "Auto"));
@@ -51,6 +52,14 @@ public class InventoryHelper extends Module {
     private final BooleanSetting autoClose = addSetting(new BooleanSetting("AutoClose", true));
     private final BooleanSetting pauseWhileMoving = addSetting(new BooleanSetting("PauseMoving", true));
     private final BooleanSetting checkTools = addSetting(new BooleanSetting("CheckTools", true));
+
+    private final ModeSetting highlightStyle = addSetting(new ModeSetting("HighlightStyle", "Border", "Border", "Fill", "Off"));
+    private final BooleanSetting highlightUseful = addSetting(new BooleanSetting("HighlightUseful", true));
+    private final BooleanSetting highlightGarbage = addSetting(new BooleanSetting("HighlightGarbage", true));
+    private final BooleanSetting highlightUnknown = addSetting(new BooleanSetting("HighlightUnknown", false));
+    private final NumberSetting highlightOpacity = addSetting(new NumberSetting("HighlightOpacity", 60, 0, 100, 5));
+    private final ColorSetting usefulColor = addSetting(new ColorSetting("UsefulColor", 0xFF65CC91));
+    private final ColorSetting garbageColor = addSetting(new ColorSetting("GarbageColor", 0xFFE08A8A));
 
     private static final String[] SLOT_ITEMS = {"None", "Sword", "Pickaxe", "Axe", "Shovel", "Bow",
             "Crossbow", "Block", "GoldenApple", "Pearl", "Arrow", "Throwable"};
@@ -66,15 +75,44 @@ public class InventoryHelper extends Module {
     private final ModeSetting offHand = addSetting(new ModeSetting("OffHand", "Block",
             "None", "Shield", "Totem", "Arrow", "Block", "GoldenApple", "WindCharge"));
 
-    private final Set<Integer> usefulSlots = new HashSet<>();
-    private final Set<Integer> garbageSlots = new HashSet<>();
+    private final Set<Slot> usefulSlots = new HashSet<>();
+    private final Set<Slot> garbageSlots = new HashSet<>();
     private final Deque<InventoryAction> pendingActions = new ArrayDeque<>();
+    private AbstractContainerScreen<?> highlightedScreen;
 
     private int queuedSyncId = -1;
     private long nextActionAt = 0L;
 
     public InventoryHelper() {
         super("InventoryHelper", "Chest stealer and inventory organizer", Category.PLAYER, GLFW.GLFW_KEY_J);
+        group("General", mode, checkTools);
+        group("Actions", minDelay, maxDelay, pauseWhileMoving);
+        for (Setting<?> setting : new Setting<?>[]{minDelay, maxDelay, pauseWhileMoving}) {
+            setting.visibleWhen(() -> !mode.is("Visual"));
+        }
+        group("Stealer", stealer, autoClose);
+        stealer.visibleWhen(() -> !mode.is("Visual"));
+        autoClose.visibleWhen(() -> !mode.is("Visual") && stealer.isEnabled());
+        group("Highlight", highlightStyle, highlightUseful, highlightGarbage, highlightUnknown,
+                highlightOpacity, usefulColor, garbageColor);
+        highlightStyle.visibleWhen(() -> !mode.is("Auto"));
+        for (Setting<?> setting : new Setting<?>[]{highlightUseful, highlightGarbage, highlightOpacity}) {
+            setting.visibleWhen(this::highlightsVisible);
+        }
+        highlightUnknown.visibleWhen(() -> highlightsVisible() && highlightGarbage.isEnabled());
+        usefulColor.visibleWhen(() -> highlightsVisible() && highlightUseful.isEnabled());
+        garbageColor.visibleWhen(() -> highlightsVisible() && highlightGarbage.isEnabled());
+        group("Hotbar", slotItem1, slotItem2, slotItem3, slotItem4, slotItem5,
+                slotItem6, slotItem7, slotItem8, slotItem9);
+        group("Offhand", offHand);
+    }
+
+    private void group(String name, Setting<?>... settings) {
+        for (Setting<?> setting : settings) setting.inGroup(name);
+    }
+
+    private boolean highlightsVisible() {
+        return !mode.is("Auto") && !highlightStyle.is("Off");
     }
 
     @Override
@@ -92,15 +130,10 @@ public class InventoryHelper extends Module {
             clearState();
             return;
         }
-        if (pauseWhileMoving.isEnabled() && InvMove.shouldPauseInventoryActions()) {
-            return;
-        }
-
-        if (mode.is("Auto")) {
-            usefulSlots.clear();
-            garbageSlots.clear();
+        if (!highlightsVisible()) {
+            clearHighlights();
         } else {
-            updateHelpers(mc.player, screen.getMenu().slots);
+            updateHelpers(mc.player, screen);
         }
 
         if (mode.is("Visual")) {
@@ -114,6 +147,9 @@ public class InventoryHelper extends Module {
             pendingActions.clear();
             queuedSyncId = -1;
             nextActionAt = 0L;
+        }
+        if (pauseWhileMoving.isEnabled() && InvMove.shouldPauseInventoryActions()) {
+            return;
         }
 
         if (pendingActions.isEmpty()) {
@@ -129,16 +165,35 @@ public class InventoryHelper extends Module {
 
     /** @return the highlight ARGB for the slot, or 0 for none. Called from the screen render event. */
     public int getSlotHighlightColor(Slot slot) {
-        if (!isEnabled()) {
+        if (!isEnabled() || !highlightsVisible() || mc.screen != highlightedScreen
+                || !slot.isActive() || slot.getItem().isEmpty()) {
             return 0;
         }
-        if (usefulSlots.contains(slot.index)) {
-            return USEFUL_COLOR;
+        int alpha = Math.round(highlightOpacity.getValue().floatValue() * 255.0F / 100.0F);
+        if (alpha == 0) return 0;
+        if (highlightUseful.isEnabled() && usefulSlots.contains(slot)) {
+            return (alpha << 24) | (usefulColor.getColor() & 0xFFFFFF);
         }
-        if (garbageSlots.contains(slot.index)) {
-            return GARBAGE_COLOR;
+        if (highlightGarbage.isEnabled() && garbageSlots.contains(slot)) {
+            return (alpha << 24) | (garbageColor.getColor() & 0xFFFFFF);
         }
         return 0;
+    }
+
+    /** Render before tooltips; the default one-pixel outline keeps item icons readable. */
+    public void renderSlotHighlight(GuiGraphics graphics, Slot slot) {
+        int color = getSlotHighlightColor(slot);
+        if (color == 0) return;
+        int x = slot.x;
+        int y = slot.y;
+        if (highlightStyle.is("Fill")) {
+            graphics.fill(x, y, x + 16, y + 16, color);
+        } else {
+            graphics.fill(x, y, x + 16, y + 1, color);
+            graphics.fill(x, y + 15, x + 16, y + 16, color);
+            graphics.fill(x, y + 1, x + 1, y + 15, color);
+            graphics.fill(x + 15, y + 1, x + 16, y + 15, color);
+        }
     }
 
     private void processPendingActions(AbstractContainerScreen<?> screen) {
@@ -383,15 +438,21 @@ public class InventoryHelper extends Module {
         return actions;
     }
 
-    private void updateHelpers(Player player, List<Slot> slots) {
-        usefulSlots.clear();
-        garbageSlots.clear();
+    private void updateHelpers(Player player, AbstractContainerScreen<?> screen) {
+        clearHighlights();
+        highlightedScreen = screen;
 
         if (player.isCreative() || player.isSpectator()) {
             return;
         }
 
-        for (Slot slot : slots) {
+        Map<String, BestItem> bestItems = findBestItems(player);
+        boolean chest = isChestScreen(screen);
+        for (Slot slot : screen.getMenu().slots) {
+            // Crafting inputs/results and other interactive container slots are not storage.
+            if (!slot.isActive() || (slot.container != player.getInventory() && !chest)) {
+                continue;
+            }
             ItemStack stack = slot.getItem();
             if (stack.isEmpty()) {
                 continue;
@@ -400,31 +461,35 @@ public class InventoryHelper extends Module {
             if (!checkTools.isEnabled() && InventoryUtils.isMiningToolCategory(category)) {
                 continue;
             }
-            ItemLevel level = getItemLevel(player, stack, slot);
+            ItemLevel level = getItemLevel(player, stack, slot, category, bestItems);
             if (level == ItemLevel.BETTER) {
-                usefulSlots.add(slot.index);
+                usefulSlots.add(slot);
             } else if (level == ItemLevel.GARBAGE) {
-                garbageSlots.add(slot.index);
+                garbageSlots.add(slot);
             }
         }
     }
 
-    private ItemLevel getItemLevel(Player player, ItemStack stack, Slot slot) {
-        String category = getItemCategory(stack);
-
+    private ItemLevel getItemLevel(Player player, ItemStack stack, Slot slot, String category,
+                                  Map<String, BestItem> bestItems) {
+        boolean playerSlot = slot.container == player.getInventory();
+        // Equipped armor and the offhand are retained, not ordinary cleanup candidates.
+        if (playerSlot && slot.getContainerSlot() >= 36) {
+            return ItemLevel.NORMAL;
+        }
         if (category.equals("other") && !InventoryUtils.isCleanerWhitelisted(stack.getItem())) {
-            return ItemLevel.GARBAGE;
+            return highlightUnknown.isEnabled() ? ItemLevel.GARBAGE : ItemLevel.NORMAL;
         }
         if (!category.startsWith("tool_") && !category.startsWith("weapon_") && !category.startsWith("armor_")) {
             return ItemLevel.NORMAL;
         }
 
         double currentScore = calculateScore(player, stack);
-        double playerMax = InventoryUtils.getPlayerMaxScore(player, category);
+        BestItem best = bestItems.get(category);
+        double playerMax = best == null ? -1.0D : best.score();
 
-        if (slot.container == player.getInventory()) {
-            int bestSlot = InventoryUtils.getBestPlayerInventorySlot(player, category);
-            if (slot.getContainerSlot() == bestSlot && currentScore > 0.0D && Math.abs(currentScore - playerMax) < SCORE_EPSILON) {
+        if (playerSlot) {
+            if (best != null && slot.getContainerSlot() == best.inventoryIndex()) {
                 return ItemLevel.BETTER;
             }
             return ItemLevel.GARBAGE;
@@ -432,6 +497,33 @@ public class InventoryHelper extends Module {
 
         return currentScore > playerMax + SCORE_EPSILON ? ItemLevel.BETTER : ItemLevel.GARBAGE;
     }
+
+    /** One inventory pass per update, including equipped items before ordinary inventory ties. */
+    private Map<String, BestItem> findBestItems(Player player) {
+        Map<String, BestItem> best = new HashMap<>();
+        for (EquipmentSlot slot : new EquipmentSlot[]{EquipmentSlot.HEAD, EquipmentSlot.CHEST,
+                EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.OFFHAND}) {
+            addBestItem(player, best, player.getItemBySlot(slot), -1);
+        }
+        for (int index = 0; index < 36; index++) {
+            addBestItem(player, best, player.getInventory().getItem(index), index);
+        }
+        return best;
+    }
+
+    private void addBestItem(Player player, Map<String, BestItem> best, ItemStack stack, int index) {
+        if (stack.isEmpty()) return;
+        String category = getItemCategory(stack);
+        if (!category.startsWith("tool_") && !category.startsWith("weapon_") && !category.startsWith("armor_")) return;
+        if (!checkTools.isEnabled() && InventoryUtils.isMiningToolCategory(category)) return;
+        double score = calculateScore(player, stack);
+        BestItem previous = best.get(category);
+        if (previous == null || score > previous.score() + SCORE_EPSILON) {
+            best.put(category, new BestItem(score, index));
+        }
+    }
+
+    private record BestItem(double score, int inventoryIndex) {}
 
     private Map<String, Double> initBestScores(Player player) {
         Map<String, Double> scores = new HashMap<>();
@@ -458,13 +550,7 @@ public class InventoryHelper extends Module {
         if (screen instanceof InventoryScreen || screen instanceof CreativeModeInventoryScreen) {
             return false;
         }
-        MenuType<?> type = screen.getMenu().getType();
-        if (type != MenuType.GENERIC_9x1
-                && type != MenuType.GENERIC_9x2
-                && type != MenuType.GENERIC_9x3
-                && type != MenuType.GENERIC_9x4
-                && type != MenuType.GENERIC_9x5
-                && type != MenuType.GENERIC_9x6) {
+        if (!(screen.getMenu() instanceof ChestMenu)) {
             return false;
         }
         String title = screen.getTitle().getString().toLowerCase(Locale.ROOT);
@@ -489,11 +575,16 @@ public class InventoryHelper extends Module {
     }
 
     private void clearState() {
-        usefulSlots.clear();
-        garbageSlots.clear();
+        clearHighlights();
         pendingActions.clear();
         queuedSyncId = -1;
         nextActionAt = 0L;
+    }
+
+    private void clearHighlights() {
+        usefulSlots.clear();
+        garbageSlots.clear();
+        highlightedScreen = null;
     }
 
     private enum ItemLevel {

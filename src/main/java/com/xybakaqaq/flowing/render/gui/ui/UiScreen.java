@@ -27,7 +27,7 @@ public abstract class UiScreen extends Screen {
     /** Builds the root component tree. Called on open and on resize. */
     protected abstract com.xybakaqaq.flowing.render.gui.ui.Component build();
 
-    /** Dim backdrop colour drawn behind the UI (override to taste). */
+    /** Dim backdrop color drawn behind the UI (override to taste). */
     protected int dim() {
         return 0x90101014;
     }

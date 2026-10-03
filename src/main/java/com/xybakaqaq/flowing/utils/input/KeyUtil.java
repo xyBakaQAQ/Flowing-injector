@@ -1,4 +1,4 @@
-package com.xybakaqaq.flowing.utils;
+package com.xybakaqaq.flowing.utils.input;
 
 import org.lwjgl.glfw.GLFW;
 

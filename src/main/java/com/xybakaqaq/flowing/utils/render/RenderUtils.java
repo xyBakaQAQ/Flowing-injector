@@ -1,4 +1,4 @@
-package com.xybakaqaq.flowing.utils;
+package com.xybakaqaq.flowing.utils.render;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,6 +22,7 @@ import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.ShapeRenderer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.animal.Animal;
@@ -30,11 +31,13 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
+import net.neoforged.neoforge.client.event.FrameGraphSetupEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.impl.render.ESP;
+import com.xybakaqaq.flowing.utils.combat.TargetUtils;
 
 /**
  * Drawing helpers, custom render types and the shared rendering logic for
@@ -120,16 +123,8 @@ public final class RenderUtils {
 
     private static final List<EspEntry> ESP_ENTRIES = new ArrayList<>();
 
-    // latest FOV from ViewportEvent.ComputeFov (exact, including sprint/zoom modifiers)
-    private static float lastFov = 70f;
-
-    /** Records the real FOV each frame. Called from ClientEvents (ViewportEvent.ComputeFov). */
-    public static void updateFov(float fov) {
-        lastFov = fov;
-    }
-
-    /** Computes screen-space boxes for all valid targets. Called from AfterLevel. */
-    public static void captureEsp(RenderLevelStageEvent.AfterLevel event) {
+    /** Computes boxes from the exact matrices used for this frame's world rendering. */
+    public static void captureEsp(FrameGraphSetupEvent event) {
         ESP_ENTRIES.clear();
         Minecraft mc = Minecraft.getInstance();
         Module module = ModuleManager.getInstance().getModule(ESP.class);
@@ -139,13 +134,12 @@ public final class RenderUtils {
 
         Camera camera = event.getCamera();
         Vec3 cam = camera.getPosition();
-        Matrix4f modelView = event.getModelViewMatrix();
-        Matrix4f projection = mc.gameRenderer.getProjectionMatrix(lastFov);
-        Matrix4f viewProjection = new Matrix4f(projection).mul(modelView);
+        // World projection already includes hurt tilt, view bobbing and portal/nausea distortion.
+        // Copy before multiplying so the shared renderer matrices remain untouched.
+        Matrix4f viewProjection = new Matrix4f(event.getProjectionMatrix()).mul(event.getModelViewMatrix());
         Vector4f projected = new Vector4f();
         int guiW = mc.getWindow().getGuiScaledWidth();
         int guiH = mc.getWindow().getGuiScaledHeight();
-        float partialTick = event.getPartialTick().getGameTimeDeltaPartialTick(true);
 
         for (Entity entity : mc.level.entitiesForRendering()) {
             if (!TargetUtils.isValid(entity)) {
@@ -171,7 +165,13 @@ public final class RenderUtils {
             }
             float distance = (float) Math.sqrt(distanceSquared);
 
-            Vec3 interpolated = living.getPosition(partialTick);
+            // Match EntityRenderer's interpolation, including frozen entities and their first frame.
+            float partialTick = event.getDeltaTracker().getGameTimeDeltaPartialTick(
+                    !mc.level.tickRateManager().isEntityFrozen(living));
+            Vec3 interpolated = living.tickCount == 0 ? living.position() : new Vec3(
+                    Mth.lerp(partialTick, living.xOld, living.getX()),
+                    Mth.lerp(partialTick, living.yOld, living.getY()),
+                    Mth.lerp(partialTick, living.zOld, living.getZ()));
             AABB box = living.getBoundingBox().move(interpolated.subtract(living.position()));
 
             float minX = Float.MAX_VALUE;

@@ -7,13 +7,16 @@ import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
-import com.xybakaqaq.flowing.utils.JumpResetState;
+import com.xybakaqaq.flowing.utils.combat.JumpResetState;
 import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.world.entity.player.Input;
 
-/** Reduces knockback by requesting a vanilla sprint jump on the damage input tick. */
+/**
+ * Reduces knockback by requesting a vanilla sprint jump on the damage input tick.
+ * The motion hook stays installed; toggling only gates callbacks, avoiding class retransformation.
+ */
 public final class Velocity extends Module {
     private final ModeSetting mode = addSetting(new ModeSetting("Mode", "JumpReset", "JumpReset"));
     private final NumberSetting chance = addSetting(new NumberSetting("Chance", 100, 0, 100, 1));
@@ -37,11 +40,6 @@ public final class Velocity extends Module {
         maxHits.visibleWhen(byHits::isEnabled);
         minTicks.visibleWhen(() -> byDelay.isEnabled() && !byHits.isEnabled());
         maxTicks.visibleWhen(() -> byDelay.isEnabled() && !byHits.isEnabled());
-    }
-
-    @Override
-    public String getPatchClass() {
-        return "com.xybakaqaq.flowing.patch.ClientPacketListenerPatch";
     }
 
     @Override

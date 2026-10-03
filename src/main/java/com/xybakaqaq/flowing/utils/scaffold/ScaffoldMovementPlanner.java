@@ -1,4 +1,4 @@
-package com.xybakaqaq.flowing.utils;
+package com.xybakaqaq.flowing.utils.scaffold;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -14,6 +14,8 @@ import net.minecraft.world.phys.Vec3;
 
 /** LB Normal-style movement line, support selection and placement-position prediction. */
 public final class ScaffoldMovementPlanner {
+    private static final double SUPPORT_EPSILON = 1.0E-3;
+    private static final double MAX_SUPPORT_DROP = 0.5;
     private final Deque<BlockPos> placed = new ArrayDeque<>();
     private final Deque<Double> placementOffsets = new ArrayDeque<>();
     private float directionAngle = Float.NaN;
@@ -56,10 +58,10 @@ public final class ScaffoldMovementPlanner {
         edge = null;
         BlockPos support = movement.lengthSqr() < 1.0E-6 ? null : findSupport(player, level);
         updateLine(player.position(), movement, player.onGround(), support != null);
-        if (!prediction || line == null) return player.position();
+        if (!prediction || line == null || needsRescue(player, level)) return player.position();
 
         Vec3 start = line.nearest(player.position());
-        edge = findEdge(level, start, line.direction, blockY, player.getBbWidth() * 0.5);
+        edge = findEdge(level, start, line.direction, player.getBbWidth() * 0.5);
         if (edge == null || edge.distanceToSqr(start) <= cutoff * cutoff) return player.position();
         Vec3 bootstrap = edge.subtract(line.direction.scale(backoff));
         if (placementOffsets.isEmpty()) return bootstrap;
@@ -67,6 +69,38 @@ public final class ScaffoldMovementPlanner {
         Vec3 learned = edge.add(line.direction.scale(average));
         double blend = warmup <= 0 ? 1 : Math.min(1.0, placementOffsets.size() / (double) warmup);
         return bootstrap.lerp(learned, blend);
+    }
+
+    /** Detect support loss from the real body and velocity instead of only the stabilized route. */
+    public boolean needsRescue(LocalPlayer player, Level level) {
+        AABB feet = player.getBoundingBox();
+        if (!hasFootSupport(level, feet)) return true;
+        Vec3 velocity = player.getDeltaMovement();
+        double halfWidth = player.getBbWidth() * 0.5;
+        for (int tick = 0; tick <= 2; tick++) {
+            AABB projected = feet.move(velocity.x * tick, 0, velocity.z * tick);
+            if (tick > 0 && !hasFootSupport(level, projected)) return true;
+            if (line != null) {
+                Vec3 center = new Vec3((projected.minX + projected.maxX) * 0.5,
+                        line.anchor.y, (projected.minZ + projected.maxZ) * 0.5);
+                if (line.distanceSquared(center) > halfWidth * halfWidth) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasFootSupport(Level level, AABB feet) {
+        for (BlockPos pos : footBlocks(feet)) {
+            if (support(level, feet, pos) != null) return true;
+        }
+        return false;
+    }
+
+    private static Iterable<BlockPos> footBlocks(AABB feet) {
+        return BlockPos.betweenClosed(Mth.floor(feet.minX + 1.0E-7),
+                Mth.floor(feet.minY - MAX_SUPPORT_DROP - SUPPORT_EPSILON), Mth.floor(feet.minZ + 1.0E-7),
+                Mth.floor(feet.maxX - 1.0E-7), Mth.floor(feet.minY + SUPPORT_EPSILON),
+                Mth.floor(feet.maxZ - 1.0E-7));
     }
 
     /** Maintain route state independently of whether the player's current foot slice has support. */
@@ -115,17 +149,12 @@ public final class ScaffoldMovementPlanner {
 
     private BlockPos findSupport(LocalPlayer player, Level level) {
         Support best = null, previous = null, lastPlaced = null;
-        var visited = new java.util.HashSet<BlockPos>();
-        for (double dx : new double[]{0.301, 0, -0.301}) {
-            for (double dz : new double[]{0.301, 0, -0.301}) {
-                BlockPos pos = BlockPos.containing(player.getX() + dx, player.getY() - 1, player.getZ() + dz);
-                if (!visited.add(pos)) continue;
-                Support candidate = support(level, player.getBoundingBox(), pos);
-                if (candidate == null) continue;
-                if (best == null || candidate.betterThan(best)) best = candidate;
-                if (pos.equals(lastSupport)) previous = candidate;
-                if (pos.equals(placed.peekLast())) lastPlaced = candidate;
-            }
+        for (BlockPos pos : footBlocks(player.getBoundingBox())) {
+            Support candidate = support(level, player.getBoundingBox(), pos);
+            if (candidate == null) continue;
+            if (best == null || candidate.betterThan(best)) best = candidate;
+            if (pos.equals(lastSupport)) previous = candidate;
+            if (pos.equals(placed.peekLast())) lastPlaced = candidate;
         }
         if (best == null) {
             lastSupport = null;
@@ -133,7 +162,7 @@ public final class ScaffoldMovementPlanner {
         }
         Support chosen = lastPlaced != null && lastPlaced.stableAgainst(best) ? lastPlaced
                 : previous != null && previous.stableAgainst(best) ? previous : best;
-        lastSupport = chosen.pos;
+        lastSupport = chosen.pos.immutable();
         return lastSupport;
     }
 
@@ -141,6 +170,8 @@ public final class ScaffoldMovementPlanner {
         double surface = Double.POSITIVE_INFINITY, area = 0;
         for (AABB box : level.getBlockState(pos).getCollisionShape(level, pos).toAabbs()) {
             box = box.move(pos);
+            double drop = feet.minY - box.maxY;
+            if (drop < -SUPPORT_EPSILON || drop > MAX_SUPPORT_DROP + SUPPORT_EPSILON) continue;
             double x = Math.min(feet.maxX, box.maxX) - Math.max(feet.minX, box.minX);
             double z = Math.min(feet.maxZ, box.maxZ) - Math.max(feet.minZ, box.minZ);
             if (x <= 0 || z <= 0) continue;
@@ -153,7 +184,7 @@ public final class ScaffoldMovementPlanner {
         if (area <= 0) return null;
         double dx = (feet.minX + feet.maxX) * 0.5 - (pos.getX() + 0.5);
         double dz = (feet.minZ + feet.maxZ) * 0.5 - (pos.getZ() + 0.5);
-        return new Support(pos, surface, area, dx * dx + dz * dz);
+        return new Support(pos.immutable(), surface, area, dx * dx + dz * dz);
     }
 
     private record Support(BlockPos pos, double surface, double area, double distance) {
@@ -169,16 +200,18 @@ public final class ScaffoldMovementPlanner {
     }
 
     /** Collect expanded support boxes once, as LB's edge predictor does. */
-    private static Vec3 findEdge(Level level, Vec3 start, Vec3 direction, int y, double halfWidth) {
+    private static Vec3 findEdge(Level level, Vec3 start, Vec3 direction, double halfWidth) {
         Vec3 end = start.add(direction.scale(3));
         List<AABB> supports = new ArrayList<>();
-        for (BlockPos pos : BlockPos.betweenClosed(Mth.floor(Math.min(start.x, end.x) - halfWidth), y,
+        for (BlockPos pos : BlockPos.betweenClosed(Mth.floor(Math.min(start.x, end.x) - halfWidth),
+                Mth.floor(start.y - MAX_SUPPORT_DROP - SUPPORT_EPSILON),
                 Mth.floor(Math.min(start.z, end.z) - halfWidth),
-                Mth.floor(Math.max(start.x, end.x) + halfWidth), y,
+                Mth.floor(Math.max(start.x, end.x) + halfWidth), Mth.floor(start.y + SUPPORT_EPSILON),
                 Mth.floor(Math.max(start.z, end.z) + halfWidth))) {
             for (AABB shape : level.getBlockState(pos).getCollisionShape(level, pos).toAabbs()) {
                 AABB world = shape.move(pos);
-                if (world.maxY > y + 0.5 && world.minY < y + 1.001) {
+                double drop = start.y - world.maxY;
+                if (drop >= -SUPPORT_EPSILON && drop <= MAX_SUPPORT_DROP + SUPPORT_EPSILON) {
                     supports.add(world.inflate(halfWidth, 0, halfWidth));
                 }
             }

@@ -10,8 +10,8 @@ import net.minecraft.world.entity.LivingEntity;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.impl.render.TargetHUD;
-import com.xybakaqaq.flowing.utils.CombatTarget;
-import com.xybakaqaq.flowing.utils.DragState;
+import com.xybakaqaq.flowing.utils.combat.CombatTarget;
+import com.xybakaqaq.flowing.utils.render.DragState;
 
 /**
  * The target HUD widget: head (players) + name + an animated health bar. The target is the entity
@@ -104,21 +104,21 @@ public final class TargetHudWidget {
             hurt = 1f;
         }
         prevHealth = hp;
-        cachedFrac = Math.max(0f, Math.min(1f, hp / max));
+        cachedFrac = Math.clamp(hp / max, 0f, 1f);
         cachedHpText = (int) Math.ceil(hp) + " / " + (int) Math.ceil(max);
         cachedHasHead = target instanceof AbstractClientPlayer;
         cachedSkin = cachedHasHead ? ((AbstractClientPlayer) target).getSkin().texture() : null;
     }
 
     private static void draw(GuiGraphics g) {
-        int alpha = Math.round(Math.max(0f, Math.min(1f, appear)) * 255f);
+        int alpha = Math.round(Math.clamp(appear, 0f, 1f) * 255f);
         if (alpha <= 0) {
             return;
         }
         int x = drag.x();
         int y = drag.y() - Math.round((1f - appear) * 6f);
         int contentX = 12 + HEAD + 6;
-        float flash = Math.max(0f, Math.min(1f, hurt));
+        float flash = Math.clamp(hurt, 0f, 1f);
 
         // panel
         g.fill(x, y, x + W, y + H, scale(0xE01D1D24, alpha));
@@ -200,7 +200,7 @@ public final class TargetHudWidget {
     }
 
     private static int lerp(int from, int to, float t) {
-        t = Math.max(0f, Math.min(1f, t));
+        t = Math.clamp(t, 0f, 1f);
         int a = channel(from, to, t, 24);
         int r = channel(from, to, t, 16);
         int g = channel(from, to, t, 8);

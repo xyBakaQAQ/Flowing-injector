@@ -4,6 +4,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.function.Function;
 import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
+import com.xybakaqaq.flowing.modules.impl.movement.Speed;
 import com.xybakaqaq.flowing.modules.impl.combat.Velocity;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.ClientInput;
@@ -98,6 +99,7 @@ public final class RuntimeRotationHooks {
 
     private static Vec2 finishInput(ClientInput input, Vec2 movement) {
         Vec2 corrected = InvMove.correctInput(input, movement);
+        Speed.correctInput(input, corrected);
         Velocity.correctInput(input);
         return corrected;
     }

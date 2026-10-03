@@ -8,7 +8,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
-import java.util.Locale;
 import java.util.Map;
 
 import com.google.gson.Gson;
@@ -25,11 +24,11 @@ import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
 import com.xybakaqaq.flowing.modules.settings.Setting;
-import com.xybakaqaq.flowing.utils.DragState;
-import com.xybakaqaq.flowing.utils.WindowTitle;
+import com.xybakaqaq.flowing.utils.render.DragState;
+import com.xybakaqaq.flowing.utils.system.WindowTitle;
 
 /**
- * Persists client state to {@code %APPDATA%/Flowing/<window-title>.json}: module
+ * Persists client state to {@code %APPDATA%/Flowing/<version-server>.json}: module
  * enabled states, keybinds and setting values, plus the draggable HUD
  * components' positions (stored as resolution-independent fractions).
  *
@@ -106,7 +105,7 @@ public final class ConfigManager {
     }
 
     public static synchronized void load() {
-        File file = configFile();
+        File file = profileFileForLoad();
         if (!file.isFile()) {
             return;
         }
@@ -319,26 +318,38 @@ public final class ConfigManager {
                     ? new File(appData, "Flowing")
                     : new File(System.getProperty("user.home"), "AppData/Roaming/Flowing");
             String title = WindowTitle.get(Minecraft.getInstance().getWindow().getWindow());
-            profileFile = new File(directory, configName(title) + ".json");
+            profileFile = new File(directory, ConfigProfileName.fromTitle(title) + ".json");
         }
         return profileFile;
     }
 
-    private static String configName(String title) {
-        String name = title == null ? "" : title.replaceAll("[<>:\"/\\\\|?*\\x00-\\x1F]", "_").strip();
-        // Leave room for the directory and extension, without cutting a surrogate pair.
-        if (name.length() > 160) {
-            int end = Character.isHighSurrogate(name.charAt(159)) ? 159 : 160;
-            name = name.substring(0, end);
+    private static File profileFileForLoad() {
+        File stableFile = configFile();
+        if (stableFile.isFile()) {
+            return stableFile;
         }
-        name = name.replaceAll("[. ]+$", "");
-        if (name.isEmpty()) {
-            return "Minecraft";
+        String stableName = stableFile.getName().substring(0, stableFile.getName().length() - 5);
+        File[] candidates = stableFile.getParentFile().listFiles(file -> file.isFile()
+                && file.getName().length() > 5
+                && file.getName().endsWith(".json")
+                && ConfigProfileName.fromTitle(file.getName().substring(0, file.getName().length() - 5))
+                        .equals(stableName));
+        File newest = null;
+        if (candidates != null) {
+            for (File candidate : candidates) {
+                if (newest == null || candidate.lastModified() > newest.lastModified()
+                        || (candidate.lastModified() == newest.lastModified()
+                                && candidate.getName().compareTo(newest.getName()) < 0)) {
+                    newest = candidate;
+                }
+            }
         }
-        String device = name.split("\\.", 2)[0].toUpperCase(Locale.ROOT);
-        if (device.matches("CON|PRN|AUX|NUL|COM[1-9\u00b9\u00b2\u00b3]|LPT[1-9\u00b9\u00b2\u00b3]")) {
-            name = "_" + name;
+        // Saving always targets stableFile; leave older per-lobby files untouched.
+        if (newest != null) {
+            Flowing.LOGGER.info("Loading legacy config {} into server profile {}",
+                    newest.getName(), stableFile.getName());
+            return newest;
         }
-        return name;
+        return stableFile;
     }
 }

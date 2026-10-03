@@ -21,7 +21,7 @@ import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
-import com.xybakaqaq.flowing.utils.CombatTarget;
+import com.xybakaqaq.flowing.utils.combat.CombatTarget;
 
 /**
  * Legacy first-person combat animations: holding right-click with a sword (or axe, optionally)

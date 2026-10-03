@@ -29,13 +29,13 @@ public final class NotificationOverlay {
 
     public static synchronized void moduleChanged(Module module, boolean enabled) {
         if (!ready || ConfigManager.isLoading()) return;
-        HUD hud = (HUD) ModuleManager.getInstance().getModule(HUD.class);
+        HUD hud = ModuleManager.getInstance().getModule(HUD.class);
         Minecraft mc = Minecraft.getInstance();
         if (hud == null || !hud.isEnabled() || !hud.showsNotifications() || mc.player == null) return;
         long now = System.nanoTime();
         notices.removeIf(notice -> notice.name.equals(module.getName()) || now - notice.created >= DURATION);
         notices.add(new Notice(module.getName(), enabled, now));
-        if (notices.size() > MAX_CARDS) notices.remove(0);
+        if (notices.size() > MAX_CARDS) notices.removeFirst();
     }
 
     public static synchronized void clear() {
@@ -53,7 +53,7 @@ public final class NotificationOverlay {
             long elapsed = now - notice.created;
             float alpha = Mth.clamp(Math.min((float) elapsed / FADE, (float) (DURATION - elapsed) / FADE), 0, 1);
             if (alpha < 0.03f) continue;
-            int width = Math.min(graphics.guiWidth() - MARGIN * 2, Math.max(150, mc.font.width(notice.name) + 24));
+            int width = Math.clamp(mc.font.width(notice.name) + 24, 150, graphics.guiWidth() - MARGIN * 2);
             if (width <= 0) return;
             int slide = Math.round((1 - alpha) * 16);
             int left = graphics.guiWidth() - MARGIN - width + slide;

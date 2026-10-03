@@ -2,6 +2,7 @@ package com.xybakaqaq.flowing.render.gui.ui;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
@@ -24,7 +25,7 @@ public final class State<T> {
     }
 
     public void set(T next) {
-        if (next == null ? value == null : next.equals(value)) {
+        if (Objects.equals(next, value)) {
             return;
         }
         value = next;

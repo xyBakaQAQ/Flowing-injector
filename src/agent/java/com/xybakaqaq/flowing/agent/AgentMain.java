@@ -28,6 +28,8 @@ public final class AgentMain {
         // enabling a patch weaves its synthetic members, then the client drives
         // them via reflection
         PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.ConnectionPatch", true);
+        // Velocity checks its enabled state inside the callback; install its observer once.
+        PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.ClientPacketListenerPatch", true);
         PacketInterceptor.init();
         PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.LocalPlayerPatch", true);
         PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.KeyboardInputPatch", true);

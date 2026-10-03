@@ -26,6 +26,8 @@ import net.minecraft.world.phys.HitResult;
 
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.ContainerScreenEvent;
+import net.neoforged.neoforge.client.event.FrameGraphSetupEvent;
 import net.neoforged.neoforge.client.event.RenderBlockScreenEffectEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.client.event.RenderGuiLayerEvent;
@@ -53,8 +55,8 @@ import com.xybakaqaq.flowing.modules.impl.render.Camera;
 import com.xybakaqaq.flowing.modules.impl.render.Crosshair;
 import com.xybakaqaq.flowing.modules.impl.render.HUD;
 import com.xybakaqaq.flowing.modules.impl.render.ClickGUI;
-import com.xybakaqaq.flowing.utils.RenderUtils;
-import com.xybakaqaq.flowing.utils.CombatTarget;
+import com.xybakaqaq.flowing.utils.render.RenderUtils;
+import com.xybakaqaq.flowing.utils.combat.CombatTarget;
 import com.xybakaqaq.flowing.utils.rotations.RotationManager;
 import com.xybakaqaq.flowing.utils.rotations.Rotation;
 
@@ -159,22 +161,15 @@ public class ClientEvents {
 
     // InventoryHelper: useful/garbage slot highlighting in container screens
     @SubscribeEvent
-    public void onScreenRender(ScreenEvent.Render.Post event) {
-        if (!(event.getScreen() instanceof AbstractContainerScreen<?> screen)) {
-            return;
-        }
+    public void onScreenRender(ContainerScreenEvent.Render.Foreground event) {
+        AbstractContainerScreen<?> screen = event.getContainerScreen();
         Module module = ModuleManager.getInstance().getModule(InventoryHelper.class);
         if (!(module instanceof InventoryHelper helper) || !module.isEnabled()) {
             return;
         }
-        int guiLeft = screen.getGuiLeft();
-        int guiTop = screen.getGuiTop();
+        // Foreground coordinates already start at the container's top-left corner.
         for (Slot slot : screen.getMenu().slots) {
-            int color = helper.getSlotHighlightColor(slot);
-            if (color != 0) {
-                event.getGuiGraphics().fill(guiLeft + slot.x, guiTop + slot.y,
-                        guiLeft + slot.x + 16, guiTop + slot.y + 16, color);
-            }
+            helper.renderSlotHighlight(event.getGuiGraphics(), slot);
         }
     }
 
@@ -244,10 +239,13 @@ public class ClientEvents {
     }
 
     @SubscribeEvent
-    public void onRenderLevel(RenderLevelStageEvent.AfterLevel event) {
-        // ESP boxes are computed here while the world matrices are live
+    public void onFrameGraphSetup(FrameGraphSetupEvent event) {
+        // Capture the actual world projection before the renderer switches to hand/GUI projection.
         RenderUtils.captureEsp(event);
+    }
 
+    @SubscribeEvent
+    public void onRenderLevel(RenderLevelStageEvent.AfterLevel event) {
         Minecraft mc = Minecraft.getInstance();
 
         // Per-frame aim assist (smooth, frame-rate independent)
@@ -266,12 +264,6 @@ public class ClientEvents {
 
         RenderUtils.drawBlockHighlight(event, hit.getBlockPos(), highlight.color(), highlight.fill(),
                 highlight.throughWalls());
-    }
-
-    // Records the exact FOV (with sprint/zoom modifiers) for ESP projection
-    @SubscribeEvent
-    public void onComputeFov(ViewportEvent.ComputeFov event) {
-        RenderUtils.updateFov(event.getFOV());
     }
 
     // ---- Animation (legacy block pose, replicated from Zeroday's ItemInHandRendererMixin) ----

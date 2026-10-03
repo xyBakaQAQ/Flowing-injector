@@ -1,4 +1,4 @@
-package com.xybakaqaq.flowing.utils;
+package com.xybakaqaq.flowing.utils.movement;
 
 import java.util.ArrayList;
 import java.util.List;

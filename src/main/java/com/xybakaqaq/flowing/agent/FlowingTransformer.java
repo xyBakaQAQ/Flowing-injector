@@ -12,7 +12,7 @@ import org.objectweb.asm.tree.ClassNode;
 import com.xybakaqaq.flowing.asm.PatchController;
 import com.xybakaqaq.flowing.asm.PatchEngine;
 import com.xybakaqaq.flowing.asm.RuntimePatchEngine;
-import com.xybakaqaq.flowing.utils.FileLogger;
+import com.xybakaqaq.flowing.utils.system.FileLogger;
 
 /**
  * Applies the ASM patch framework through java.lang.instrument: patch classes

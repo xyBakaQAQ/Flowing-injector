@@ -1,6 +1,6 @@
 package com.xybakaqaq.flowing;
 
-import com.xybakaqaq.flowing.utils.FileLogger;
+import com.xybakaqaq.flowing.utils.system.FileLogger;
 
 import net.neoforged.fml.common.Mod;
 

@@ -6,7 +6,7 @@ import net.minecraft.client.Minecraft;
 
 /**
  * Silent rotation core, ported from OpenZen's RotationHandler: modules set a
- * target every tick, and the SERVER-SIDE rotation (sentRotation) converges on
+ * target every tick, and the prepared silent rotation (sentRotation) converges on
  * it with GCD-snapped smoothing. The camera is never touched.
  *
  * <p>Delivery is bridge-free: synthetic members woven into LocalPlayer (tick
@@ -25,7 +25,7 @@ public final class RotationManager {
     private static boolean linearTarget;
     private static boolean advancedForPlacement;
 
-    private static Rotation sentRotation;    // rotation the server currently sees
+    private static Rotation sentRotation;    // prepared angle used by movement and aiming
     private static Rotation prevSentRotation;
     private static Rotation lastSent;        // last rotation actually emitted in a packet
 
@@ -72,7 +72,7 @@ public final class RotationManager {
         return sentRotation != null;
     }
 
-    /** @return the rotation the server currently sees, or null when inactive. */
+    /** @return the prepared silent angle; packet delivery is tracked by getLastSentRotation(). */
     public static Rotation getSentRotation() {
         return sentRotation;
     }

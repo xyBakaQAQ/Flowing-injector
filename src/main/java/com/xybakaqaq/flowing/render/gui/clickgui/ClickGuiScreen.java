@@ -399,7 +399,7 @@ public class ClickGuiScreen extends UiScreen {
 
             double range = setting.getMax() - setting.getMin();
             float frac = range == 0 ? 0f : (float) ((setting.getValue() - setting.getMin()) / range);
-            frac = Math.max(0f, Math.min(1f, frac));
+            frac = Math.clamp(frac, 0f, 1f);
             int tx = Math.round(x) + 8;
             int tw = Math.round(w) - 16;
             int ty = Math.round(y + h) - 4;
@@ -419,7 +419,7 @@ public class ClickGuiScreen extends UiScreen {
 
         void applyAt(double mx) {
             double frac = (mx - (x + 8)) / (w - 16.0);
-            frac = Math.max(0.0, Math.min(1.0, frac));
+            frac = Math.clamp(frac, 0.0, 1.0);
             setting.setNumber(setting.getMin() + frac * (setting.getMax() - setting.getMin()));
         }
     }
@@ -578,12 +578,12 @@ public class ClickGuiScreen extends UiScreen {
     }
 
     private static int alpha(int color, float factor) {
-        int a = Math.round((color >>> 24) * Math.max(0f, Math.min(1f, factor)));
+        int a = Math.round((color >>> 24) * Math.clamp(factor, 0f, 1f));
         return (a << 24) | (color & 0xFFFFFF);
     }
 
     private static int lerp(int from, int to, float t) {
-        t = Math.max(0f, Math.min(1f, t));
+        t = Math.clamp(t, 0f, 1f);
         int a = lerpChannel(from, to, t, 24);
         int r = lerpChannel(from, to, t, 16);
         int g = lerpChannel(from, to, t, 8);
@@ -598,7 +598,7 @@ public class ClickGuiScreen extends UiScreen {
     }
 
     private static float clamp01(float v) {
-        return Math.max(0f, Math.min(1f, v));
+        return Math.clamp(v, 0f, 1f);
     }
 
     /** HSV (each 0..1) to packed RGB (0xRRGGBB). */

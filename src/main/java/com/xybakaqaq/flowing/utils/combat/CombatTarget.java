@@ -1,4 +1,4 @@
-package com.xybakaqaq.flowing.utils;
+package com.xybakaqaq.flowing.utils.combat;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.Entity;

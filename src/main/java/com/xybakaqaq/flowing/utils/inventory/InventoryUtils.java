@@ -1,4 +1,4 @@
-package com.xybakaqaq.flowing.utils;
+package com.xybakaqaq.flowing.utils.inventory;
 
 import java.util.Arrays;
 import java.util.HashSet;
@@ -58,6 +58,7 @@ public final class InventoryUtils {
             Items.COOKED_COD, Items.SALMON, Items.COOKED_SALMON, Items.HONEY_BOTTLE,
             Items.DRIED_KELP, Items.COMPASS, Items.RECOVERY_COMPASS,
             Items.WATER_BUCKET, Items.ELYTRA, Items.FLINT_AND_STEEL,
+            Items.SHIELD, Items.TOTEM_OF_UNDYING, Items.WIND_CHARGE,
             Items.IRON_INGOT, Items.GOLD_INGOT, Items.DIAMOND,
             Items.EMERALD, Items.NETHERITE_INGOT
     ));

@@ -27,3 +27,18 @@ flowing-injector.exe flowing.dll
 ```
 
 注入器会自动扫描 Minecraft 进程，也可手动指定：`flowing-injector.exe <pid|进程名> flowing.dll`。诊断日志在游戏工作目录的 `flowing-agent.log`。
+
+## 工具包结构
+
+`src/main/java/com/xybakaqaq/flowing/utils` 按职责划分，新增工具放入对应子包：
+
+| 子包 | 职责 |
+| --- | --- |
+| `combat` | 战斗目标筛选、目标状态与 JumpReset 状态 |
+| `movement` | 移动输入、延后动作队列与 Speed 碰撞预测 |
+| `input` | 物理按键读取 |
+| `inventory` | 物品评分、分类与背包操作 |
+| `render` | 绘制工具与 HUD 拖拽状态 |
+| `scaffold` | 搭桥几何、路径预测、放置搜索与专用旋转状态 |
+| `rotations` | 通用旋转计算、管理与运行时回调 |
+| `system` | 文件日志与系统窗口标题读取 |

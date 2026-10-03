@@ -5,7 +5,7 @@ import java.lang.instrument.Instrumentation;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.Map;
-import com.xybakaqaq.flowing.utils.FileLogger;
+import com.xybakaqaq.flowing.utils.system.FileLogger;
 
 /**
  * Java-agent entry point of flowing-agent.jar. Runs on a JVM-owned thread

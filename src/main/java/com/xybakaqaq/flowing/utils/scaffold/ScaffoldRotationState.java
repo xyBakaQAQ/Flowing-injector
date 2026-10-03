@@ -1,4 +1,6 @@
-package com.xybakaqaq.flowing.utils.rotations;
+package com.xybakaqaq.flowing.utils.scaffold;
+
+import com.xybakaqaq.flowing.utils.rotations.Rotation;
 
 /** Holds a placement aim across short target gaps, then requests a smooth camera reset. */
 public final class ScaffoldRotationState {

@@ -5,7 +5,7 @@ import net.minecraft.client.gui.GuiGraphics;
 
 /**
  * A text label. Measures its own intrinsic size from the Minecraft font, so it slots straight into
- * the flexbox layout. The string and colour are mutable (for binding via {@link State#bind}).
+ * the flexbox layout. The string and color are mutable (for binding via {@link State#bind}).
  */
 public final class Text extends Component {
 
