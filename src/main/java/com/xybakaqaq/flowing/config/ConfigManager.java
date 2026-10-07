@@ -64,7 +64,7 @@ public final class ConfigManager {
         }
     }
 
-    /** Loads the config (if any) and arms saving. Called from AgentMain after module init. */
+    /** Loads the config and arms saving after the injected modules initialize. */
     public static synchronized void init() {
         if (initialized) {
             return;

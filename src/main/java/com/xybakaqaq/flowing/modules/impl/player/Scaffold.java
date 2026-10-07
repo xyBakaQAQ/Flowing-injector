@@ -7,6 +7,7 @@ import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
 import com.xybakaqaq.flowing.utils.input.KeyUtil;
+import com.xybakaqaq.flowing.utils.inventory.SilentHotbar;
 import com.xybakaqaq.flowing.utils.scaffold.ScaffoldMovementPlanner;
 import com.xybakaqaq.flowing.utils.scaffold.ScaffoldPlacementSearch;
 import com.xybakaqaq.flowing.utils.rotations.MovementFix;
@@ -14,6 +15,7 @@ import com.xybakaqaq.flowing.utils.rotations.Rotation;
 import com.xybakaqaq.flowing.utils.rotations.RotationManager;
 import com.xybakaqaq.flowing.utils.scaffold.ScaffoldRotationState;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
@@ -35,6 +37,8 @@ import java.util.function.Predicate;
 /** Places full, stable blocks beneath the player through vanilla interaction/prediction. */
 public class Scaffold extends Module {
     private final BooleanSetting autoSwitch = addSetting(new BooleanSetting("AutoSwitch", true));
+    private final BooleanSetting silent = addSetting(new BooleanSetting("Silent", true));
+    private final NumberSetting slotResetDelay = addSetting(new NumberSetting("SlotResetDelay", 5, 0, 40, 1));
     private final BooleanSetting keepY = addSetting(new BooleanSetting("KeepY", false));
     private final NumberSetting delay = addSetting(new NumberSetting("DelayTicks", 0, 0, 10, 1));
     private final BooleanSetting swing = addSetting(new BooleanSetting("Swing", true));
@@ -51,15 +55,15 @@ public class Scaffold extends Module {
     private final NumberSetting resetThreshold = addSetting(new NumberSetting("ResetThreshold", 2, 1, 10, 0.5));
     private final ModeSetting movementFix = addSetting(new ModeSetting("MovementFix", "Silent", "Off", "Strict", "Silent"));
     private final BooleanSetting edgeSneak = addSetting(new BooleanSetting("EdgeSneak", false));
-    private final BooleanSetting disableSprint = addSetting(new BooleanSetting("DisableSprint", false));
 
     private LocalPlayer session;
+    private ClientLevel sessionLevel;
+    private boolean lastSilentSelection = true;
     private int initialY;
     private int nextPlaceTick;
     private int previousSlot = -1;
     private int selectedSlot = -1;
     private boolean forcingSneak;
-    private boolean suppressingSprint;
     private final ScaffoldRotationState rotationState = new ScaffoldRotationState();
     private final ScaffoldMovementPlanner planner = new ScaffoldMovementPlanner();
 
@@ -69,11 +73,13 @@ public class Scaffold extends Module {
             setting.inGroup(setting == rotations || setting == movementFix || setting == rotationMode
                     || setting == horizontalTurnSpeed || setting == verticalTurnSpeed
                     || setting == ticksUntilReset || setting == resetThreshold ? "Rotation"
-                    : setting == edgeSneak || setting == disableSprint ? "Safety"
+                    : setting == edgeSneak ? "Safety"
                     : setting == prediction || setting == bootstrapBackoff || setting == predictionCutoff
                     || setting == warmupPlacements ? "Prediction" : "Placement");
         }
         movementFix.visibleWhen(rotations::isEnabled);
+        silent.visibleWhen(autoSwitch::isEnabled);
+        slotResetDelay.visibleWhen(() -> autoSwitch.isEnabled() && silent.isEnabled());
         rotationMode.visibleWhen(rotations::isEnabled);
         for (var setting : new NumberSetting[]{bootstrapBackoff, predictionCutoff, warmupPlacements}) {
             setting.visibleWhen(prediction::isEnabled);
@@ -92,13 +98,15 @@ public class Scaffold extends Module {
     @Override
     protected void onDisable() {
         releaseSneak();
-        releaseSprint();
         restoreSlot();
         resetSession();
     }
 
     private void resetSession() {
+        SilentHotbar.reset(this);
         session = null;
+        sessionLevel = null;
+        lastSilentSelection = autoSwitch.isEnabled() && silent.isEnabled();
         previousSlot = selectedSlot = -1;
         nextPlaceTick = 0;
         rotationState.clear();
@@ -107,19 +115,23 @@ public class Scaffold extends Module {
 
     @Override
     public void onTick() {
-        if (mc.player != session) {
+        if (mc.player != session || mc.level != sessionLevel) {
             releaseSneak();
-            releaseSprint();
             resetSession();
             session = mc.player;
+            sessionLevel = mc.level;
             if (session != null) initialY = Mth.floor(session.getY()) - 1;
+        }
+        boolean silentSelection = autoSwitch.isEnabled() && silent.isEnabled();
+        if (lastSilentSelection != silentSelection || !autoSwitch.isEnabled()) {
+            restoreSlot();
+            lastSilentSelection = silentSelection;
         }
         if (mc.player == null || mc.level == null || mc.gameMode == null || mc.getConnection() == null
                 || mc.screen != null || mc.player.isSpectator() || mc.player.isPassenger()
                 || mc.player.getAbilities().flying || mc.player.isInWater() || mc.player.isInLava()
                 || mc.player.isFallFlying() || mc.player.isUsingItem() || mc.options.keyAttack.isDown()) {
             releaseSneak();
-            releaseSprint();
             restoreSlot();
             rotationState.clear();
             planner.reset();
@@ -128,11 +140,7 @@ public class Scaffold extends Module {
 
         if (!rotations.isEnabled()) rotationState.clear();
 
-        if (disableSprint.isEnabled()) {
-            mc.options.keySprint.setDown(false);
-            mc.player.setSprinting(false);
-            suppressingSprint = true;
-        } else releaseSprint();
+        // Vanilla evaluates sprint eligibility from the movement-corrected input.
         int y = keepY.isEnabled() ? initialY : Mth.floor(mc.player.getY()) - 1;
         Vec3 predicted = planner.update(mc.player, mc.level, movementDirection(), y,
                 prediction.isEnabled(), bootstrapBackoff.getValue(), predictionCutoff.getValue(),
@@ -156,8 +164,7 @@ public class Scaffold extends Module {
         Rotation aim = placementRotation();
         if (placement != null) {
             BlockHitResult hit = aim == null ? null : rayTrace(aim);
-            if (matches(hit, placement) && mc.player.tickCount >= nextPlaceTick) {
-                selectSlot(placement.slot);
+            if (matches(hit, placement) && mc.player.tickCount >= nextPlaceTick && selectSlot(placement.slot)) {
                 ItemStack stack = mc.player.getItemInHand(placement.hand);
                 var context = new BlockPlaceContext(mc.player, placement.hand, stack, hit);
                 if (context.canPlace() && context.getClickedPos().equals(placement.target)) {
@@ -233,8 +240,8 @@ public class Scaffold extends Module {
     }
 
     private int findBlockSlot(BlockPos target) {
-        int current = mc.player.getInventory().getSelectedSlot();
-        if (usable(mc.player.getMainHandItem(), target)) return current;
+        int current = SilentHotbar.getServerSlot();
+        if (usable(mc.player.getInventory().getItem(current), target)) return current;
         if (usable(mc.player.getOffhandItem(), target)) return -2;
         if (!autoSwitch.isEnabled()) return -1;
         int best = -1, count = 0;
@@ -274,18 +281,26 @@ public class Scaffold extends Module {
                 && hit.getDirection() == expected.getDirection();
     }
 
-    private void selectSlot(int slot) {
-        if (slot < 0) return; // offhand
+    private boolean selectSlot(int slot) {
+        if (slot < 0) {
+            SilentHotbar.reset(this);
+            return true; // offhand
+        }
+        if (!autoSwitch.isEnabled()) return true;
+        if (silent.isEnabled()) {
+            return SilentHotbar.select(this, slot, slotResetDelay.getValue().intValue());
+        }
         int current = mc.player.getInventory().getSelectedSlot();
         if (previousSlot != -1 && current != selectedSlot) previousSlot = selectedSlot = -1;
-        if (slot == current) return;
+        if (slot == current) return SilentHotbar.selectVisible(slot);
         if (previousSlot == -1) previousSlot = current;
-        mc.player.getInventory().setSelectedSlot(slot);
         selectedSlot = slot;
+        return SilentHotbar.selectVisible(slot);
     }
 
     private void restoreSlot() {
-        if (mc.player != null && mc.player == session && previousSlot >= 0
+        SilentHotbar.reset(this);
+        if (mc.player != null && mc.player == session && mc.level == sessionLevel && previousSlot >= 0
                 && mc.player.getInventory().getSelectedSlot() == selectedSlot) {
             mc.player.getInventory().setSelectedSlot(previousSlot);
         }
@@ -318,17 +333,6 @@ public class Scaffold extends Module {
         if (!forcingSneak || mc.options == null) return;
         mc.options.keyShift.setDown(KeyUtil.isPhysicalKeyPressed(mc, mc.options.keyShift));
         forcingSneak = false;
-    }
-
-    private void releaseSprint() {
-        if (!suppressingSprint || mc.options == null) return;
-        mc.options.keySprint.setDown(KeyUtil.isPhysicalKeyPressed(mc, mc.options.keySprint));
-        suppressingSprint = false;
-    }
-
-    public static boolean shouldDisableSprint() {
-        Scaffold module = ModuleManager.getInstance().getModule(Scaffold.class);
-        return module != null && module.isEnabled() && module.suppressingSprint;
     }
 
     public static boolean isActive() {

@@ -6,7 +6,6 @@ import java.util.Map;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ServerboundContainerButtonClickPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
@@ -38,7 +37,7 @@ public class InvMove extends Module {
     private final ModeSetting mode = addSetting(new ModeSetting("Mode", "Normal", "Normal", "Safe", "StopOnAction"));
     private final BooleanSetting inventoryOnly = addSetting(new BooleanSetting("InventoryOnly", false));
     private final BooleanSetting passthroughSneak = addSetting(new BooleanSetting("PassthroughSneak", false));
-    private final BooleanSetting disableSprint = addSetting(new BooleanSetting("DisableSprint", true));
+    private final BooleanSetting disableSprint = addSetting(new BooleanSetting("DisableSprint", false));
 
     private final DeferredActionQueue<Packet<?>> packetBuffer = new DeferredActionQueue<>();
     private LocalPlayer packetOwner;
@@ -53,6 +52,7 @@ public class InvMove extends Module {
 
     public InvMove() {
         super("InvMove", "Move while inventory screens are open", Category.MOVEMENT);
+        disableSprint.visibleWhen(() -> !mode.is("StopOnAction"));
     }
 
     @Override
@@ -112,7 +112,7 @@ public class InvMove extends Module {
         MoveUtil.updateMovementKeys(mc, movementKeys, passthroughSneak.isEnabled());
         trackedInputs = true;
 
-        if (disableSprint.isEnabled() && mc.screen instanceof AbstractContainerScreen<?>) {
+        if (disableSprintInHandledScreen()) {
             mc.options.keySprint.setDown(false);
             mc.player.setSprinting(false);
         }
@@ -220,7 +220,13 @@ public class InvMove extends Module {
 
     public static boolean shouldDisableSprint() {
         InvMove module = get();
-        return module != null && (module.pausedInput || (module.isEnabled() && module.disableSprint.isEnabled()
-                && MoveUtil.shouldAffectHandledScreen(mc.screen, module.inventoryOnly.isEnabled())));
+        return module != null && (module.pausedInput || (module.isEnabled() && module.disableSprintInHandledScreen()));
+    }
+
+    private boolean disableSprintInHandledScreen() {
+        // StopOnAction only stops sprinting for its paused action tick, even in older
+        // profiles that still have DisableSprint enabled from the previous default.
+        return !mode.is("StopOnAction") && disableSprint.isEnabled()
+                && MoveUtil.shouldAffectHandledScreen(mc.screen, inventoryOnly.isEnabled());
     }
 }

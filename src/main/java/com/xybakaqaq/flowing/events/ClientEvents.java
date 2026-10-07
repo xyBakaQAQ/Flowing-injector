@@ -39,6 +39,7 @@ import net.neoforged.neoforge.client.event.ScreenEvent;
 import net.neoforged.neoforge.client.event.ViewportEvent;
 import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
 import net.neoforged.neoforge.event.entity.player.AttackEntityEvent;
+import net.neoforged.neoforge.event.entity.living.LivingEvent;
 
 import com.xybakaqaq.flowing.render.gui.chat.ChatWidget;
 import com.xybakaqaq.flowing.render.gui.keystrokes.KeystrokesWidget;
@@ -47,6 +48,8 @@ import com.xybakaqaq.flowing.config.ConfigManager;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.impl.combat.AimAssist;
+import com.xybakaqaq.flowing.modules.impl.combat.Criticals;
+import com.xybakaqaq.flowing.modules.impl.combat.Velocity;
 import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
 import com.xybakaqaq.flowing.modules.impl.player.InventoryHelper;
 import com.xybakaqaq.flowing.modules.impl.render.Animation;
@@ -56,6 +59,7 @@ import com.xybakaqaq.flowing.modules.impl.render.Crosshair;
 import com.xybakaqaq.flowing.modules.impl.render.HUD;
 import com.xybakaqaq.flowing.modules.impl.render.ClickGUI;
 import com.xybakaqaq.flowing.utils.render.RenderUtils;
+import com.xybakaqaq.flowing.utils.inventory.SilentHotbar;
 import com.xybakaqaq.flowing.utils.combat.CombatTarget;
 import com.xybakaqaq.flowing.utils.rotations.RotationManager;
 import com.xybakaqaq.flowing.utils.rotations.Rotation;
@@ -96,6 +100,8 @@ public class ClientEvents {
     // (Grim "Post" check), like vanilla's queued mouse clicks.
     @SubscribeEvent
     public void onClientTickPre(ClientTickEvent.Pre event) {
+        SilentHotbar.tick();
+        Velocity.tickLag();
         ModuleManager.getInstance().onPreTick();
         RotationManager.prepareMovementInput();
     }
@@ -128,6 +134,11 @@ public class ClientEvents {
     @SubscribeEvent
     public void onAttack(AttackEntityEvent event) {
         CombatTarget.onAttack(event.getTarget());
+    }
+
+    @SubscribeEvent
+    public void onLivingJump(LivingEvent.LivingJumpEvent event) {
+        Criticals.afterJump(event.getEntity());
     }
 
     // Route chat-screen clicks to the draggable HUD widgets

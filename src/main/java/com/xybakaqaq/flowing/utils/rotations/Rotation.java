@@ -32,7 +32,10 @@ public record Rotation(float yaw, float pitch) {
     /** The player's current camera rotation. */
     public static Rotation player() {
         Minecraft mc = Minecraft.getInstance();
-        return new Rotation(mc.player.getYRot(), mc.player.getXRot());
+        if (mc.player != null) {
+            return new Rotation(mc.player.getYRot(), mc.player.getXRot());
+        }
+        return null;
     }
 
     public static float wrapDegrees(float value) {

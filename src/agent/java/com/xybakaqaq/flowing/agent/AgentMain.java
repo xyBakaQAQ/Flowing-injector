@@ -4,7 +4,6 @@ import com.xybakaqaq.flowing.Flowing;
 import com.xybakaqaq.flowing.asm.PatchController;
 import com.xybakaqaq.flowing.config.ConfigManager;
 import com.xybakaqaq.flowing.events.EventManager;
-import com.xybakaqaq.flowing.network.PacketInterceptor;
 
 /**
  * Entry point of the self-contained agent jar (flowing-agent.jar).
@@ -28,14 +27,19 @@ public final class AgentMain {
         // enabling a patch weaves its synthetic members, then the client drives
         // them via reflection
         PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.ConnectionPatch", true);
-        // Velocity checks its enabled state inside the callback; install its observer once.
+        // Network/combat callbacks check module state; install their observers once.
         PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.ClientPacketListenerPatch", true);
-        PacketInterceptor.init();
+        PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.MultiPlayerGameModePatch", true);
+        PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.PlayerPatch", true);
+        PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.InventoryPatch", true);
+        PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.ItemInHandRendererPatch", true);
         PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.LocalPlayerPatch", true);
         PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.KeyboardInputPatch", true);
         PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.KeyboardHandlerPatch", true);
         PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.CameraPatch", true);
         PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.GameRendererPatch", true);
+        PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.MinecraftPatch", true);
+        PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.LevelRendererPatch", true);
         PatchController.setPatchEnabled("com.xybakaqaq.flowing.patch.GuiPatch", true);
         // Load persisted module states / settings / HUD positions (after modules exist)
         ConfigManager.init();

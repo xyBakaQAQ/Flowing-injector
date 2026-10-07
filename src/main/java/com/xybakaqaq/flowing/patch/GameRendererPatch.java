@@ -38,6 +38,7 @@ public class GameRendererPatch {
     public static float flowing$pickYawO;
     public static float flowing$pickPitchO;
     private static boolean flowing$pickSwapped;
+    private static Entity flowing$pickEntity;
     private static float flowing$savedYaw;
     private static float flowing$savedPitch;
     private static float flowing$savedYawO;
@@ -49,9 +50,10 @@ public class GameRendererPatch {
             return false;
         }
         Entity camera = Minecraft.getInstance().getCameraEntity();
-        if (camera == null) {
+        if (camera == null || camera != Minecraft.getInstance().player) {
             return false;
         }
+        flowing$pickEntity = camera;
         flowing$savedYaw = camera.getYRot();
         flowing$savedPitch = camera.getXRot();
         flowing$savedYawO = camera.yRotO;
@@ -69,7 +71,7 @@ public class GameRendererPatch {
         if (!flowing$pickSwapped) {
             return false;
         }
-        Entity camera = Minecraft.getInstance().getCameraEntity();
+        Entity camera = flowing$pickEntity;
         if (camera != null) {
             camera.setYRot(flowing$savedYaw);
             camera.setXRot(flowing$savedPitch);
@@ -77,6 +79,7 @@ public class GameRendererPatch {
             camera.xRotO = flowing$savedPitchO;
         }
         flowing$pickSwapped = false;
+        flowing$pickEntity = null;
         return false;
     }
 

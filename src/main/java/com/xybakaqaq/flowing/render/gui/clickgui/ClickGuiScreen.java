@@ -30,8 +30,8 @@ import com.xybakaqaq.flowing.modules.settings.Setting;
 /**
  * The ClickGUI, built on the {@link com.xybakaqaq.flowing.render.gui.ui} framework: one draggable,
  * flexbox-laid-out panel per {@link Category}. Left-click a module to toggle it, right-click to
- * expand its settings and keybind row. Panel positions and expanded modules are remembered for the
- * rest of the run.
+ * expand its settings and keybind row. Right-click a mode setting to choose from its full list.
+ * Panel positions and expanded modules are remembered for the rest of the run.
  */
 public class ClickGuiScreen extends UiScreen {
     private static final int PANEL_W = 120;
@@ -47,9 +47,10 @@ public class ClickGuiScreen extends UiScreen {
 
     /** Panel positions and expanded modules, remembered for the rest of the run. */
     private static final Map<Category, float[]> PANEL_POS = new EnumMap<>(Category.class);
+    private static final Map<Category, Float> PANEL_SCROLL = new EnumMap<>(Category.class);
     private static final Set<Module> EXPANDED = new HashSet<>();
 
-    private final Map<Category, com.xybakaqaq.flowing.render.gui.ui.Component> panels = new EnumMap<>(Category.class);
+    private final Map<Category, CategoryPanel> panels = new EnumMap<>(Category.class);
     private final Map<Category, com.xybakaqaq.flowing.render.gui.ui.Component> headers = new EnumMap<>(Category.class);
 
     private Category dragCat;
@@ -58,6 +59,10 @@ public class ClickGuiScreen extends UiScreen {
     private NumberRow activeSlider;
     private ColorPickerRow activeColor;
     private Module binding;
+    private ModeSetting expandedMode;
+    private int activeModeIndex;
+    private CategoryPanel modePanel;
+    private final List<ModeOptionRow> modeOptions = new ArrayList<>();
 
     private static final Set<ColorSetting> OPEN_COLORS = new HashSet<>();
     private static final Map<Module, Set<String>> OPEN_GROUPS = new java.util.HashMap<>();
@@ -68,6 +73,8 @@ public class ClickGuiScreen extends UiScreen {
 
     @Override
     protected com.xybakaqaq.flowing.render.gui.ui.Component build() {
+        modePanel = null;
+        modeOptions.clear();
         panels.clear();
         headers.clear();
         com.xybakaqaq.flowing.render.gui.ui.Component root =
@@ -86,21 +93,18 @@ public class ClickGuiScreen extends UiScreen {
             }
             index++;
 
-            com.xybakaqaq.flowing.render.gui.ui.Component panel = new com.xybakaqaq.flowing.render.gui.ui.Component()
-                    .dir(com.xybakaqaq.flowing.render.gui.ui.Component.Axis.COLUMN)
-                    .align(com.xybakaqaq.flowing.render.gui.ui.Component.Align.STRETCH)
-                    .width(PANEL_W)
-                    .bg(PANEL_BG)
-                    .pos(pos[0], pos[1]);
+            CategoryPanel panel = new CategoryPanel(category);
+            panel.pos(pos[0], pos[1]);
 
             com.xybakaqaq.flowing.render.gui.ui.Component header = new Text(category.name(), TEXT_COLOR)
                     .height(HEADER_H)
                     .padding(6, 0, 0, 0);
             header.bg(HEADER_BG);
             panel.add(header);
+            panel.add(panel.body);
 
             for (Module module : modules) {
-                panel.add(new ModuleRow(module));
+                panel.body.add(new ModuleRow(module));
                 if (EXPANDED.contains(module)) {
                     Map<String, List<Setting<?>>> groups = new LinkedHashMap<>();
                     for (Setting<?> setting : module.getSettings()) {
@@ -110,24 +114,36 @@ public class ClickGuiScreen extends UiScreen {
                     }
                     for (var group : groups.entrySet()) {
                         if (!group.getKey().isEmpty()) {
-                            panel.add(new GroupRow(module, group.getKey()));
+                            panel.body.add(new GroupRow(module, group.getKey()));
                             if (!OPEN_GROUPS.getOrDefault(module, Set.of()).contains(group.getKey())) {
                                 continue;
                             }
                         }
                         for (Setting<?> setting : group.getValue()) {
-                            panel.add(rowFor(setting));
+                            panel.body.add(rowFor(setting));
+                            if (setting == expandedMode && setting instanceof ModeSetting modeSetting) {
+                                modePanel = panel;
+                                int modeIndex = 0;
+                                for (String mode : modeSetting.getModes()) {
+                                    ModeOptionRow option = new ModeOptionRow(modeSetting, mode, modeIndex++);
+                                    modeOptions.add(option);
+                                    panel.body.add(option);
+                                }
+                            }
                             if (setting instanceof ColorSetting colorSetting && OPEN_COLORS.contains(colorSetting)) {
-                                panel.add(new ColorPickerRow(colorSetting));
+                                panel.body.add(new ColorPickerRow(colorSetting));
                             }
                         }
                     }
-                    panel.add(new BindRow(module));
+                    panel.body.add(new BindRow(module));
                 }
             }
             panels.put(category, panel);
             headers.put(category, header);
             root.add(panel);
+        }
+        if (modePanel == null) {
+            expandedMode = null;
         }
         return root;
     }
@@ -150,11 +166,25 @@ public class ClickGuiScreen extends UiScreen {
 
     private void rebuild() {
         root = build();
+        root.measure();
+        root.arrange(0, 0, width, height);
     }
 
     @Override
     protected int dim() {
         return 0; // keep the game visible behind the panels
+    }
+
+    @Override
+    public void removed() {
+        expandedMode = null;
+        modePanel = null;
+        modeOptions.clear();
+        activeSlider = null;
+        activeColor = null;
+        dragCat = null;
+        binding = null;
+        super.removed();
     }
 
     // ---------- input ----------
@@ -214,10 +244,45 @@ public class ClickGuiScreen extends UiScreen {
     }
 
     @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        Category[] categories = Category.values();
+        for (int i = categories.length - 1; i >= 0; i--) {
+            CategoryPanel panel = panels.get(categories[i]);
+            if (panel != null && panel.contains(mouseX, mouseY)) {
+                panel.scrollBy((float) (-scrollY * ROW_H * 3));
+                return true;
+            }
+        }
+        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+    }
+
+    @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
         if (binding != null) {
             binding.setKey(keyCode == GLFW.GLFW_KEY_ESCAPE ? GLFW.GLFW_KEY_UNKNOWN : keyCode);
             binding = null;
+            return true;
+        }
+        if (expandedMode != null) {
+            switch (keyCode) {
+                case GLFW.GLFW_KEY_ESCAPE -> {
+                    expandedMode = null;
+                    rebuild();
+                    return true;
+                }
+                case GLFW.GLFW_KEY_UP -> activeModeIndex = Math.max(0, activeModeIndex - 1);
+                case GLFW.GLFW_KEY_DOWN -> activeModeIndex = Math.min(modeOptions.size() - 1, activeModeIndex + 1);
+                case GLFW.GLFW_KEY_HOME -> activeModeIndex = 0;
+                case GLFW.GLFW_KEY_END -> activeModeIndex = modeOptions.size() - 1;
+                case GLFW.GLFW_KEY_ENTER, GLFW.GLFW_KEY_KP_ENTER -> {
+                    if (activeModeIndex >= 0 && activeModeIndex < modeOptions.size()) {
+                        modeOptions.get(activeModeIndex).select();
+                    }
+                    return true;
+                }
+                default -> { return super.keyPressed(keyCode, scanCode, modifiers); }
+            }
+            revealModeChoice();
             return true;
         }
         return super.keyPressed(keyCode, scanCode, modifiers);
@@ -225,6 +290,97 @@ public class ClickGuiScreen extends UiScreen {
 
     public boolean isBindingKey() {
         return binding != null;
+    }
+
+    private void revealModeChoice() {
+        if (modePanel != null && activeModeIndex >= 0 && activeModeIndex < modeOptions.size()) {
+            ModeOptionRow option = modeOptions.get(activeModeIndex);
+            modePanel.reveal(option.top(), option.bottom());
+        }
+    }
+
+    /** Settings and expanded choices share the same clipped, scrollable panel body. */
+    private final class CategoryPanel extends com.xybakaqaq.flowing.render.gui.ui.Component {
+        private final Category category;
+        private final ScrollBody body = new ScrollBody();
+        private float scroll;
+
+        CategoryPanel(Category category) {
+            this.category = category;
+            dir(Axis.COLUMN);
+            align(Align.STRETCH);
+            width(PANEL_W);
+            bg(PANEL_BG);
+        }
+
+        @Override
+        public void measure() {
+            super.measure();
+            float availableHeight = Math.max(HEADER_H, height - Math.max(0, posY) - 8);
+            measuredH = Math.min(measuredH, availableHeight);
+            scroll = Math.clamp(PANEL_SCROLL.getOrDefault(category, 0f), 0f, maxScroll());
+            PANEL_SCROLL.put(category, scroll);
+        }
+
+        private float maxScroll() {
+            return Math.max(0f, body.contentHeight() - (measuredH - HEADER_H));
+        }
+
+        void scrollBy(float amount) {
+            scroll = Math.clamp(scroll + amount, 0f, maxScroll());
+            PANEL_SCROLL.put(category, scroll);
+            arrange(x, y, w, h);
+        }
+
+        void reveal(float rowTop, float rowBottom) {
+            float viewTop = y + HEADER_H;
+            float viewBottom = y + h;
+            if (rowTop < viewTop) {
+                scrollBy(rowTop - viewTop);
+            } else if (rowBottom > viewBottom) {
+                scrollBy(rowBottom - viewBottom);
+            }
+        }
+
+        @Override
+        public void update(float dt, double mouseX, double mouseY) {
+            children.get(0).update(dt, mouseX, mouseY);
+            boolean insideBody = contains(mouseX, mouseY) && mouseY >= y + HEADER_H;
+            body.update(dt, insideBody ? mouseX : -1, insideBody ? mouseY : -1);
+        }
+
+        @Override
+        public void draw(GuiGraphics g) {
+            drawSelf(g);
+            children.get(0).draw(g);
+            if (h > HEADER_H) {
+                g.enableScissor(Math.round(x), Math.round(y + HEADER_H), Math.round(x + w), Math.round(y + h));
+                body.draw(g);
+                g.disableScissor();
+            }
+        }
+
+        @Override
+        public boolean dispatchClick(double mouseX, double mouseY, int button) {
+            return contains(mouseX, mouseY) && mouseY >= y + HEADER_H
+                    && body.dispatchClick(mouseX, mouseY, button);
+        }
+
+        private final class ScrollBody extends com.xybakaqaq.flowing.render.gui.ui.Component {
+            ScrollBody() {
+                dir(Axis.COLUMN);
+                align(Align.STRETCH);
+            }
+
+            float contentHeight() {
+                return measuredH;
+            }
+
+            @Override
+            public void arrange(float x, float y, float w, float h) {
+                super.arrange(x, y - scroll, w, h);
+            }
+        }
     }
 
     // ---------- rows ----------
@@ -286,6 +442,10 @@ public class ClickGuiScreen extends UiScreen {
         protected boolean onClick(double mouseX, double mouseY, int button) {
             if (button == 0) {
                 module.toggle();
+                if (module.getSettings().contains(expandedMode)) {
+                    expandedMode = null;
+                }
+                rebuild();
             } else if (button == 1) {
                 if (!EXPANDED.remove(module)) {
                     EXPANDED.add(module);
@@ -367,18 +527,90 @@ public class ClickGuiScreen extends UiScreen {
         @Override
         protected void drawSelf(GuiGraphics g) {
             drawHover(g);
-            drawText(g, setting.getName(), x + 12, y, h, SUBTEXT);
-            drawTextRight(g, setting.getValue(), x + w - 6, y, h, ACCENT);
+            net.minecraft.client.gui.Font font = Minecraft.getInstance().font;
+            String value = fitText(setting.getValue(), Math.round(w / 2f - 12));
+            float valueRight = x + w - 6;
+            int labelWidth = Math.round(valueRight - font.width(value) - (x + 12) - 6);
+            drawText(g, fitText(setting.getName(), labelWidth), x + 12, y, h, SUBTEXT);
+            drawTextRight(g, value, valueRight, y, h, ACCENT);
         }
 
         @Override
         protected boolean onClick(double mouseX, double mouseY, int button) {
-            if (button != 0) {
+            if (button == 1) {
+                if (!setting.getModes().isEmpty()) {
+                    activeSlider = null;
+                    activeColor = null;
+                    dragCat = null;
+                    binding = null;
+                    expandedMode = expandedMode == setting ? null : setting;
+                    activeModeIndex = Math.max(0, setting.getModes().indexOf(setting.getValue()));
+                    rebuild();
+                    revealModeChoice();
+                }
+                return true;
+            }
+            if (button != 0 || setting.getModes().isEmpty()) {
                 return false;
             }
             setting.cycle();
+            expandedMode = null;
             rebuild();
             return true;
+        }
+    }
+
+    private final class ModeOptionRow extends Row {
+        private final ModeSetting setting;
+        private final String mode;
+        private final int index;
+
+        ModeOptionRow(ModeSetting setting, String mode, int index) {
+            super(ROW_H);
+            this.setting = setting;
+            this.mode = mode;
+            this.index = index;
+        }
+
+        @Override
+        protected void drawSelf(GuiGraphics g) {
+            boolean selected = setting.is(mode);
+            if (selected) {
+                g.fill(Math.round(x + 8), Math.round(y), Math.round(x + w), Math.round(y + h), ENABLED_BG);
+                g.fill(Math.round(x + 8), Math.round(y), Math.round(x + 10), Math.round(y + h), ACCENT);
+            }
+            drawHover(g);
+            if (index == activeModeIndex && hover.value() <= 0.01f) {
+                g.fill(Math.round(x + 10), Math.round(y), Math.round(x + w), Math.round(y + h), 0x11FFFFFF);
+            }
+            drawText(g, fitText(mode, Math.round(w - 24)), x + 18, y, h, selected ? ACCENT : TEXT_COLOR);
+        }
+
+        @Override
+        protected boolean onClick(double mouseX, double mouseY, int button) {
+            if (button == 0) {
+                select();
+            } else if (button == 1) {
+                expandedMode = null;
+                rebuild();
+            } else {
+                return false;
+            }
+            return true;
+        }
+
+        float top() {
+            return y;
+        }
+
+        float bottom() {
+            return y + h;
+        }
+
+        void select() {
+            setting.setValue(mode);
+            expandedMode = null;
+            rebuild();
         }
     }
 
@@ -566,6 +798,15 @@ public class ClickGuiScreen extends UiScreen {
     }
 
     // ---------- helpers ----------
+
+    private static String fitText(String text, int maxWidth) {
+        net.minecraft.client.gui.Font font = Minecraft.getInstance().font;
+        if (font.width(text) <= maxWidth) {
+            return text;
+        }
+        int ellipsisWidth = font.width("...");
+        return maxWidth < ellipsisWidth ? "" : font.plainSubstrByWidth(text, maxWidth - ellipsisWidth) + "...";
+    }
 
     private static void drawText(GuiGraphics g, String text, float x, float y, float h, int color) {
         net.minecraft.client.gui.Font font = Minecraft.getInstance().font;

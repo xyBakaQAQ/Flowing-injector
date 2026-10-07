@@ -25,9 +25,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.animal.Animal;
-import net.minecraft.world.entity.monster.Enemy;
-import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -37,7 +34,6 @@ import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.impl.render.ESP;
-import com.xybakaqaq.flowing.utils.combat.TargetUtils;
 
 /**
  * Drawing helpers, custom render types and the shared rendering logic for
@@ -110,13 +106,6 @@ public final class RenderUtils {
 
     // ---- ESP ----
 
-    private static final double ESP_MAX_DISTANCE = 64.0;
-    // entity-type colors (same defaults as the Crosshair module)
-    private static final int ESP_PLAYER_COLOR = 0xFFFF4040;
-    private static final int ESP_HOSTILE_COLOR = 0xFFFFA030;
-    private static final int ESP_ANIMAL_COLOR = 0xFF54C85A;
-    private static final int ESP_DEFAULT_COLOR = 0xFFFFFFFF;
-
     private record EspEntry(float x1, float y1, float x2, float y2, String name, float health, float maxHealth,
                             float distance, int color) {
     }
@@ -128,7 +117,7 @@ public final class RenderUtils {
         ESP_ENTRIES.clear();
         Minecraft mc = Minecraft.getInstance();
         Module module = ModuleManager.getInstance().getModule(ESP.class);
-        if (!(module instanceof ESP esp) || !module.isEnabled() || mc.level == null || mc.player == null) {
+        if (!(module instanceof ESP esp) || !module.isEnabled() || !esp.is2D() || mc.level == null || mc.player == null) {
             return;
         }
 
@@ -142,27 +131,11 @@ public final class RenderUtils {
         int guiH = mc.getWindow().getGuiScaledHeight();
 
         for (Entity entity : mc.level.entitiesForRendering()) {
-            if (!TargetUtils.isValid(entity)) {
+            if (!esp.shouldRender(entity)) {
                 continue; // alive, not self, not spectator, not a bot (AntiBots)
             }
             LivingEntity living = (LivingEntity) entity;
-            if (living instanceof Player) {
-                if (!esp.showPlayers()) {
-                    continue;
-                }
-            } else if (living instanceof Enemy) {
-                if (!esp.showHostiles()) {
-                    continue;
-                }
-            } else if (living instanceof Animal) {
-                if (!esp.showAnimals()) {
-                    continue;
-                }
-            }
             double distanceSquared = living.distanceToSqr(mc.player);
-            if (distanceSquared > ESP_MAX_DISTANCE * ESP_MAX_DISTANCE) {
-                continue;
-            }
             float distance = (float) Math.sqrt(distanceSquared);
 
             // Match EntityRenderer's interpolation, including frozen entities and their first frame.
@@ -197,29 +170,15 @@ public final class RenderUtils {
             }
             if (visible && maxX > minX && maxY > minY) {
                 ESP_ENTRIES.add(new EspEntry(minX, minY, maxX, maxY, living.getName().getString(),
-                        living.getHealth(), living.getMaxHealth(), distance, espColor(living)));
+                        living.getHealth(), living.getMaxHealth(), distance, ESP.entityColor(living)));
             }
         }
-    }
-
-    /** Entity-type color, same defaults as the Crosshair module. */
-    private static int espColor(LivingEntity entity) {
-        if (entity instanceof Player) {
-            return ESP_PLAYER_COLOR;
-        }
-        if (entity instanceof Enemy) {
-            return ESP_HOSTILE_COLOR;
-        }
-        if (entity instanceof Animal) {
-            return ESP_ANIMAL_COLOR;
-        }
-        return ESP_DEFAULT_COLOR;
     }
 
     /** Draws the captured ESP boxes. Called from the GUI render event. */
     public static void renderEsp(GuiGraphics g) {
         Module module = ModuleManager.getInstance().getModule(ESP.class);
-        if (!(module instanceof ESP esp) || !module.isEnabled() || ESP_ENTRIES.isEmpty()) {
+        if (!(module instanceof ESP esp) || !module.isEnabled() || !esp.is2D() || ESP_ENTRIES.isEmpty()) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
@@ -249,7 +208,7 @@ public final class RenderUtils {
             // health bar on the left
             int barX = x1 - 4;
             int barH = y2 - y1;
-            float frac = Math.max(0f, Math.min(1f, entry.health() / Math.max(1f, entry.maxHealth())));
+            float frac = Math.clamp(entry.health() / Math.max(1f, entry.maxHealth()), 0f, 1f);
             if (esp.showHealthBar()) {
                 g.fill(barX, y1, barX + 2, y2, 0x90000000);
                 int filled = Math.round(barH * frac);

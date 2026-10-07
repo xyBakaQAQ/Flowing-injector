@@ -27,9 +27,6 @@ public final class MoveUtil {
     /** Builds the movement key mappings with their bound GLFW key codes. */
     public static Map<KeyMapping, Integer> createMovementKeyMap(Minecraft mc) {
         Map<KeyMapping, Integer> movementKeys = new LinkedHashMap<>();
-        if (mc.options == null) {
-            return movementKeys;
-        }
         addMovementKey(movementKeys, mc.options.keyUp);
         addMovementKey(movementKeys, mc.options.keyDown);
         addMovementKey(movementKeys, mc.options.keyLeft);
@@ -41,9 +38,6 @@ public final class MoveUtil {
 
     /** Pushes the physical key state into the movement mappings (sneak optionally forced off). */
     public static void updateMovementKeys(Minecraft mc, Map<KeyMapping, Integer> movementKeys, boolean passthroughSneak) {
-        if (mc.getWindow() == null || mc.options == null) {
-            return;
-        }
         long window = mc.getWindow().getWindow();
         for (Map.Entry<KeyMapping, Integer> entry : movementKeys.entrySet()) {
             KeyMapping mapping = entry.getKey();
@@ -57,7 +51,7 @@ public final class MoveUtil {
 
     /** Re-syncs every movement mapping with the physical state (including sneak). */
     public static void restoreMovementKeys(Minecraft mc, Map<KeyMapping, Integer> movementKeys) {
-        if (mc == null || mc.getWindow() == null) {
+        if (mc == null) {
             return;
         }
         long window = mc.getWindow().getWindow();
@@ -68,9 +62,6 @@ public final class MoveUtil {
 
     /** @return whether any movement mapping (optionally ignoring sneak) is held. */
     public static boolean isMoving(Minecraft mc, Map<KeyMapping, Integer> movementKeys, boolean passthroughSneak) {
-        if (mc.options == null) {
-            return false;
-        }
         for (Map.Entry<KeyMapping, Integer> entry : movementKeys.entrySet()) {
             KeyMapping mapping = entry.getKey();
             if (mapping == mc.options.keyShift && !passthroughSneak) {
@@ -117,7 +108,7 @@ public final class MoveUtil {
 
     /** @return whether the player is currently producing movement input. */
     public static boolean isInputtingMovement(Minecraft mc) {
-        if (mc.player == null || mc.player.input == null) {
+        if (mc.player == null) {
             return false;
         }
         return Math.abs(mc.player.input.getMoveVector().x) > 0.01F
@@ -126,8 +117,7 @@ public final class MoveUtil {
 
     /** @return whether any of the four direction mappings is logically held. */
     public static boolean isPressingMovementKeys(Minecraft mc) {
-        return mc.options != null && (mc.options.keyUp.isDown() || mc.options.keyDown.isDown()
-                || mc.options.keyLeft.isDown() || mc.options.keyRight.isDown());
+        return mc.options.keyUp.isDown() || mc.options.keyDown.isDown() || mc.options.keyLeft.isDown() || mc.options.keyRight.isDown();
     }
 
     private static void addMovementKey(Map<KeyMapping, Integer> movementKeys, KeyMapping mapping) {

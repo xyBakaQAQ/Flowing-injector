@@ -58,6 +58,7 @@ public class Trigger extends Module {
         if (now < nextAttack) {
             return;
         }
+        if (Criticals.shouldWaitForCrit(target)) return;
         mc.gameMode.attack(mc.player, target);
         mc.player.swing(InteractionHand.MAIN_HAND);
         nextAttack = now + randomDelay();

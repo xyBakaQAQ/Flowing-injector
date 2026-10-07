@@ -8,18 +8,17 @@ import java.lang.annotation.Target;
 /**
  * Injects into the target method, optionally gated by a module's enabled state.
  *
- * <p>Default mode (no {@link #invoke}): head/return-injects a constant return:
- * <pre>
- * if (module.isEmpty() || ModuleManager.getInstance().getModule(module).isEnabled()) return returnValue;
- * </pre>
+ * <p>Default mode (no {@link #invoke}): head/return-injects a constant return.
+ * Ordinary module hooks are installed or removed on toggle. A module value of
+ * {@code prop:key} additionally checks {@code Boolean.getBoolean(key)} before
+ * applying the injected return.
  *
  * <p>Redirect mode ({@link #invoke} set): replaces the value produced by the
  * matched method call with {@link #returnValue} (keeping the original call when
  * the gate fails).
  *
- * The agent jar is appended to the system class loader search by flowing.dll,
- * so patched vanilla code can call the client directly and the patch always
- * follows the module toggle with no extra wiring.
+ * <p>Property callbacks let patched vanilla code reach runtime hooks without
+ * linking directly to client classes across module layers.
  */
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.METHOD)
@@ -38,6 +37,9 @@ public @interface Inject {
      */
     String invoke() default "";
 
+    /** Value callback: field read to wrap, as "owner/internal/Name.fieldName:desc". */
+    String field() default "";
+
     /** Which matching invocation to redirect (0 = first). Only used with {@link #invoke}. */
     int invokeOrdinal() default 0;
 
@@ -46,14 +48,20 @@ public @interface Inject {
      * "owner/internal/Name.methodName()desc", e.g.
      * "com/xybakaqaq/flowing/bridge/PacketHooks.onSend(Ljava/lang/Object;)Z".
      * When the hook returns true, the target method returns {@link #returnValue}
-     * (void methods just return). Empty = callback mode off.
+     * (void methods just return). "prop-value:key" wraps a matching invocation
+     * or field read, passing Object[]{targetReceiver, originalValue} to a JDK Function.
+     * "prop-field:key" also writes the result back to a field owned by the target.
+     * "prop-receiver:key" wraps a zero-argument instance invocation and passes
+     * Object[]{invocationReceiver, originalValue} instead. "prop-observe:key"
+     * observes without cancelling the method.
+     * Empty = callback mode off.
      */
     String callback() default "";
 
     /** Which method parameter (0-based) is passed to the {@link #callback}. */
     int callbackArg() default 0;
 
-    /** Gate: name of the backing module, e.g. "FullBright". Empty = unconditional. */
+    /** Backing module name, or "prop:key" for a runtime property gate. Empty = unconditional. */
     String module() default "";
 
     /** Constant to return, parsed according to the target method's return type ("true", "1.0", "null", ...). */

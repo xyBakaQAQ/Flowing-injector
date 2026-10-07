@@ -9,7 +9,7 @@ import com.xybakaqaq.flowing.utils.system.FileLogger;
 
 /**
  * Java-agent entry point of flowing-agent.jar. Runs on a JVM-owned thread
- * (attach listener / agent startup), so the whole client bootstrap happens
+ * (attach listener), so the whole client bootstrap happens
  * here in pure Java: install the patch transformer, then start the client
  * (AgentMain) through a URLClassLoader parented on the game class loader.
  *
@@ -21,10 +21,6 @@ public final class PatchAgent {
     private static volatile boolean transformerInstalled;
 
     private PatchAgent() {
-    }
-
-    public static void premain(String args, Instrumentation inst) {
-        bootstrap(args, inst);
     }
 
     public static void agentmain(String args, Instrumentation inst) {

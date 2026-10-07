@@ -18,7 +18,7 @@ public final class KeyUtil {
 
     /** @return whether the physical key bound to the mapping is held right now. */
     public static boolean isPhysicalKeyPressed(Minecraft mc, KeyMapping mapping) {
-        if (mc == null || mc.getWindow() == null) {
+        if (mc == null) {
             return false;
         }
         InputConstants.Key key = mapping.getKey();

@@ -15,8 +15,16 @@ public final class RuntimePatchEngine {
 
     /** Pass boxed target arguments to a JDK callback without adding any class members. */
     public static InsnList propertyCallback(MethodNode method, String key) {
+        return propertyCallback(method, key, false);
+    }
+
+    /** Optionally prepend the receiver so callbacks can distinguish connections. */
+    public static InsnList propertyCallback(MethodNode method, String key, boolean includeReceiver) {
         if (!Type.getReturnType(method.desc).equals(Type.VOID_TYPE)) {
             throw new IllegalArgumentException("Property callback requires a void target");
+        }
+        if (includeReceiver && (method.access & Opcodes.ACC_STATIC) != 0) {
+            throw new IllegalArgumentException("Receiver callback requires an instance target");
         }
         InsnList code = new InsnList();
         LabelNode skip = new LabelNode();
@@ -32,13 +40,20 @@ public final class RuntimePatchEngine {
         code.add(new VarInsnNode(Opcodes.ALOAD, functionLocal));
         code.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/util/function/Function"));
         Type[] args = Type.getArgumentTypes(method.desc);
-        code.add(new LdcInsnNode(args.length));
+        int argumentOffset = includeReceiver ? 1 : 0;
+        code.add(new LdcInsnNode(args.length + argumentOffset));
         code.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/Object"));
+        if (includeReceiver) {
+            code.add(new InsnNode(Opcodes.DUP));
+            code.add(new InsnNode(Opcodes.ICONST_0));
+            code.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            code.add(new InsnNode(Opcodes.AASTORE));
+        }
         int local = (method.access & Opcodes.ACC_STATIC) == 0 ? 1 : 0;
         for (int i = 0; i < args.length; i++) {
             Type arg = args[i];
             code.add(new InsnNode(Opcodes.DUP));
-            code.add(new LdcInsnNode(i));
+            code.add(new LdcInsnNode(i + argumentOffset));
             code.add(new VarInsnNode(arg.getOpcode(Opcodes.ILOAD), local));
             if (arg.getSort() != Type.OBJECT && arg.getSort() != Type.ARRAY) {
                 String wrapper = switch (arg.getSort()) {
@@ -97,7 +112,139 @@ public final class RuntimePatchEngine {
         }
         // These hooks have no client helpers or synthetic fields to copy.
         return patched + PatchEngine.apply(target, new PatchEngine.PatchDef(patch.targetClassName(),
-                patch.patchClassName(), ordinary, List.of(), List.of()), false);
+                patch.patchClassName(), ordinary, List.of(), List.of()));
+    }
+
+    /** Observe receiver and arguments without changing the target's return or control flow. */
+    public static InsnList propertyObserver(MethodNode method, String key) {
+        InsnList code = new InsnList();
+        LabelNode skip = new LabelNode();
+        int functionLocal = method.maxLocals++;
+        emitPropertyFunction(code, key, functionLocal, skip);
+        code.add(new VarInsnNode(Opcodes.ALOAD, functionLocal));
+        code.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/util/function/Function"));
+        Type[] args = Type.getArgumentTypes(method.desc);
+        code.add(new LdcInsnNode(args.length + 1));
+        code.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/Object"));
+        code.add(new InsnNode(Opcodes.DUP));
+        code.add(new InsnNode(Opcodes.ICONST_0));
+        emitReceiver(code, method);
+        code.add(new InsnNode(Opcodes.AASTORE));
+        int local = (method.access & Opcodes.ACC_STATIC) == 0 ? 1 : 0;
+        for (int i = 0; i < args.length; i++) {
+            Type arg = args[i];
+            code.add(new InsnNode(Opcodes.DUP));
+            code.add(new LdcInsnNode(i + 1));
+            code.add(new VarInsnNode(arg.getOpcode(Opcodes.ILOAD), local));
+            emitBox(code, arg);
+            code.add(new InsnNode(Opcodes.AASTORE));
+            local += arg.getSize();
+        }
+        code.add(new MethodInsnNode(Opcodes.INVOKEINTERFACE, "java/util/function/Function", "apply",
+                "(Ljava/lang/Object;)Ljava/lang/Object;", true));
+        code.add(new InsnNode(Opcodes.POP));
+        code.add(skip);
+        return code;
+    }
+
+    /** Wrap one value already on the operand stack; absent callbacks retain the original value. */
+    public static InsnList propertyValueCallback(MethodNode method, String key, Type type) {
+        return propertyValueCallback(method, key, type, -1);
+    }
+
+    /** Use a captured invocation receiver, or the target method's receiver when its local is negative. */
+    public static InsnList propertyValueCallback(MethodNode method, String key, Type type, int receiverLocal) {
+        if (type.equals(Type.VOID_TYPE)) {
+            throw new IllegalArgumentException("Value callback requires a non-void value");
+        }
+        InsnList code = new InsnList();
+        LabelNode original = new LabelNode();
+        LabelNode end = new LabelNode();
+        int valueLocal = method.maxLocals;
+        method.maxLocals += type.getSize();
+        int functionLocal = method.maxLocals++;
+        code.add(new VarInsnNode(type.getOpcode(Opcodes.ISTORE), valueLocal));
+        emitPropertyFunction(code, key, functionLocal, original);
+        code.add(new VarInsnNode(Opcodes.ALOAD, functionLocal));
+        code.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/util/function/Function"));
+        code.add(new InsnNode(Opcodes.ICONST_2));
+        code.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/Object"));
+        code.add(new InsnNode(Opcodes.DUP));
+        code.add(new InsnNode(Opcodes.ICONST_0));
+        if (receiverLocal >= 0) code.add(new VarInsnNode(Opcodes.ALOAD, receiverLocal));
+        else emitReceiver(code, method);
+        code.add(new InsnNode(Opcodes.AASTORE));
+        code.add(new InsnNode(Opcodes.DUP));
+        code.add(new InsnNode(Opcodes.ICONST_1));
+        code.add(new VarInsnNode(type.getOpcode(Opcodes.ILOAD), valueLocal));
+        emitBox(code, type);
+        code.add(new InsnNode(Opcodes.AASTORE));
+        code.add(new MethodInsnNode(Opcodes.INVOKEINTERFACE, "java/util/function/Function", "apply",
+                "(Ljava/lang/Object;)Ljava/lang/Object;", true));
+        emitUnbox(code, type);
+        code.add(new JumpInsnNode(Opcodes.GOTO, end));
+        code.add(original);
+        code.add(new VarInsnNode(type.getOpcode(Opcodes.ILOAD), valueLocal));
+        code.add(end);
+        return code;
+    }
+
+    private static void emitPropertyFunction(InsnList code, String key, int functionLocal, LabelNode missing) {
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/System", "getProperties", "()Ljava/util/Properties;", false));
+        code.add(new LdcInsnNode(key));
+        code.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/util/Properties", "get", "(Ljava/lang/Object;)Ljava/lang/Object;", false));
+        code.add(new VarInsnNode(Opcodes.ASTORE, functionLocal));
+        code.add(new VarInsnNode(Opcodes.ALOAD, functionLocal));
+        code.add(new TypeInsnNode(Opcodes.INSTANCEOF, "java/util/function/Function"));
+        code.add(new JumpInsnNode(Opcodes.IFEQ, missing));
+    }
+
+    private static void emitReceiver(InsnList code, MethodNode method) {
+        if ((method.access & Opcodes.ACC_STATIC) == 0) code.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        else code.add(new InsnNode(Opcodes.ACONST_NULL));
+    }
+
+    private static void emitBox(InsnList code, Type type) {
+        if (type.getSort() == Type.OBJECT || type.getSort() == Type.ARRAY) return;
+        String wrapper = wrapper(type);
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, wrapper, "valueOf",
+                "(" + type.getDescriptor() + ")L" + wrapper + ";", false));
+    }
+
+    private static void emitUnbox(InsnList code, Type type) {
+        if (type.getSort() == Type.OBJECT || type.getSort() == Type.ARRAY) {
+            code.add(new TypeInsnNode(Opcodes.CHECKCAST, type.getInternalName()));
+            return;
+        }
+        String wrapper = wrapper(type);
+        String method = switch (type.getSort()) {
+            case Type.BOOLEAN -> "booleanValue";
+            case Type.BYTE -> "byteValue";
+            case Type.CHAR -> "charValue";
+            case Type.SHORT -> "shortValue";
+            case Type.INT -> "intValue";
+            case Type.FLOAT -> "floatValue";
+            case Type.LONG -> "longValue";
+            case Type.DOUBLE -> "doubleValue";
+            default -> throw new IllegalArgumentException("Unsupported value type: " + type);
+        };
+        code.add(new TypeInsnNode(Opcodes.CHECKCAST, wrapper));
+        code.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, wrapper, method,
+                "()" + type.getDescriptor(), false));
+    }
+
+    private static String wrapper(Type type) {
+        return switch (type.getSort()) {
+            case Type.BOOLEAN -> "java/lang/Boolean";
+            case Type.BYTE -> "java/lang/Byte";
+            case Type.CHAR -> "java/lang/Character";
+            case Type.SHORT -> "java/lang/Short";
+            case Type.INT -> "java/lang/Integer";
+            case Type.FLOAT -> "java/lang/Float";
+            case Type.LONG -> "java/lang/Long";
+            case Type.DOUBLE -> "java/lang/Double";
+            default -> throw new IllegalArgumentException("Unsupported primitive value: " + type);
+        };
     }
 
     private static InsnList callback(MethodNode method, PatchEngine.Hook hook, String key, boolean inputVector) {

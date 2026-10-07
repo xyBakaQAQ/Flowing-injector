@@ -10,7 +10,10 @@ import java.util.Map;
 
 import com.xybakaqaq.flowing.modules.impl.combat.AimAssist;
 import com.xybakaqaq.flowing.modules.impl.combat.AntiBots;
+import com.xybakaqaq.flowing.modules.impl.combat.Criticals;
+import com.xybakaqaq.flowing.modules.impl.combat.FakeLag;
 import com.xybakaqaq.flowing.modules.impl.combat.KillAura;
+import com.xybakaqaq.flowing.modules.impl.combat.SuperKnockback;
 import com.xybakaqaq.flowing.modules.impl.combat.Teams;
 import com.xybakaqaq.flowing.modules.impl.combat.Trigger;
 import com.xybakaqaq.flowing.modules.impl.combat.Velocity;
@@ -62,6 +65,9 @@ public class ModuleManager {
         register(new Trigger());
         register(new AimAssist());
         register(new Teams());
+        register(new Criticals());
+        register(new SuperKnockback());
+        register(new FakeLag());
         register(new KillAura());
         register(new Velocity());
         register(new InvMove());

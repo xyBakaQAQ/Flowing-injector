@@ -4,6 +4,7 @@ import com.xybakaqaq.flowing.asm.annotation.Inject;
 import com.xybakaqaq.flowing.asm.annotation.Patch;
 
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.Minecraft;
 
 /**
  * Silent rotation motion swap, bridge-free: tick() contains both travel()
@@ -47,7 +48,23 @@ public class LocalPlayerPatch {
         LocalPlayer self = (LocalPlayer) (Object) this;
         self.setYRot(flowing$savedYaw);
         self.setXRot(flowing$savedPitch);
+        // LivingEntity.baseTick copied the temporary silent angles into the
+        // previous rotation. Keep camera interpolation on this tick's real view.
+        self.yRotO = flowing$savedYaw;
+        self.xRotO = flowing$savedPitch;
         flowing$swapped = false;
+        return false;
+    }
+
+    /** Keep first-person hand sway on the camera while physics uses silent rotation. */
+    public boolean postApplyInput() {
+        if (flowing$swapped && flowing$motionFix != 0) {
+            LocalPlayer self = (LocalPlayer) (Object) this;
+            if (Minecraft.getInstance().getCameraEntity() == self) {
+                self.xBob = self.xBobO + (flowing$savedPitch - self.xBobO) * 0.5F;
+                self.yBob = self.yBobO + (flowing$savedYaw - self.yBobO) * 0.5F;
+            }
+        }
         return false;
     }
 
@@ -77,6 +94,36 @@ public class LocalPlayerPatch {
     @Inject(method = "aiStep", desc = "()V", at = Inject.At.RETURN,
             callback = ".postAiStep()Z", returnValue = "")
     public static void postAiStepHook() {
+    }
+
+    @Inject(method = "aiStep", desc = "()V",
+            invoke = "net/minecraft/client/player/LocalPlayer.canStartSprinting()Z",
+            callback = "prop-value:flowing.callback.superknockback.canStart", returnValue = "")
+    public static void canStartSprintingHook() {
+    }
+
+    @Inject(method = "aiStep", desc = "()V",
+            invoke = "net/minecraft/client/player/LocalPlayer.shouldStopRunSprinting()Z",
+            callback = "prop-value:flowing.callback.superknockback.shouldStop", returnValue = "")
+    public static void shouldStopSprintingHook() {
+    }
+
+    @Inject(method = "aiStep", desc = "()V",
+            invoke = "net/minecraft/client/player/LocalPlayer.shouldStopSwimSprinting()Z",
+            callback = "prop-value:flowing.callback.superknockback.shouldStop", returnValue = "")
+    public static void shouldStopSwimSprintingHook() {
+    }
+
+    /** Keep vanilla's private sprint cache synchronized with explicit sprint packets. */
+    @Inject(method = "sendIsSprintingIfNeeded", desc = "()V",
+            field = "net/minecraft/client/player/LocalPlayer.wasSprinting:Z",
+            callback = "prop-field:flowing.callback.superknockback.sprintState", returnValue = "")
+    public static void sprintStateHook() {
+    }
+
+    @Inject(method = "applyInput", desc = "()V", at = Inject.At.RETURN,
+            callback = ".postApplyInput()Z", returnValue = "")
+    public static void postApplyInputHook() {
     }
 
     @Inject(method = "tick", desc = "()V",

@@ -2,6 +2,7 @@ package com.xybakaqaq.flowing.utils.rotations;
 
 import java.lang.reflect.Field;
 
+import com.xybakaqaq.flowing.Flowing;
 import net.minecraft.client.Minecraft;
 
 /**
@@ -11,8 +12,8 @@ import net.minecraft.client.Minecraft;
  *
  * <p>Delivery is bridge-free: synthetic members woven into LocalPlayer (tick
  * swap = movement yaw + silent movement packets), KeyboardInput (Silent input
- * correction) and GameRenderer (silent raytrace) read the flowing$ fields pushed here via reflection; the
- * packet interceptor rewrites movement packets as a fallback.
+ * correction) and GameRenderer (silent raytrace) read the flowing$ fields pushed
+ * here via reflection. Movement packets retain the angle used by local physics.
  */
 public final class RotationManager {
 
@@ -160,7 +161,8 @@ public final class RotationManager {
     private static Field pickPitch;
     private static Field pickYawO;
     private static Field pickPitchO;
-    private static boolean reflectFailed;
+    private static boolean motionFailureLogged;
+    private static boolean pickFailureLogged;
 
     /** Mirrors sentRotation into the synthetic fields the woven swap members read. */
     private static void pushFields() {
@@ -168,49 +170,97 @@ public final class RotationManager {
         if (System.getProperties().containsKey("flowing.instrumentation")) {
             return;
         }
-        if (reflectFailed) {
-            return;
-        }
+        pushMotionFields();
+        pushPickFields();
+    }
+
+    private static void pushMotionFields() {
         try {
             if (motionActive == null) {
                 Class<?> localPlayer = Class.forName("net.minecraft.client.player.LocalPlayer");
-                motionActive = localPlayer.getField("flowing$motionActive");
-                motionYaw = localPlayer.getField("flowing$motionYaw");
-                motionPitch = localPlayer.getField("flowing$motionPitch");
-                motionFix = localPlayer.getField("flowing$motionFix");
                 Class<?> keyboardInput = Class.forName("net.minecraft.client.player.KeyboardInput");
-                inputActive = keyboardInput.getField("flowing$inputActive");
-                inputCameraYaw = keyboardInput.getField("flowing$inputCameraYaw");
-                inputYaw = keyboardInput.getField("flowing$inputYaw");
-                Class<?> gameRenderer = Class.forName("net.minecraft.client.renderer.GameRenderer");
-                pickActive = gameRenderer.getField("flowing$pickActive");
-                pickYaw = gameRenderer.getField("flowing$pickYaw");
-                pickPitch = gameRenderer.getField("flowing$pickPitch");
-                pickYawO = gameRenderer.getField("flowing$pickYawO");
-                pickPitchO = gameRenderer.getField("flowing$pickPitchO");
+                // Resolve the whole movement/input group before caching any fields.
+                Field resolvedMotionActive = localPlayer.getField("flowing$motionActive");
+                Field resolvedMotionYaw = localPlayer.getField("flowing$motionYaw");
+                Field resolvedMotionPitch = localPlayer.getField("flowing$motionPitch");
+                Field resolvedMotionFix = localPlayer.getField("flowing$motionFix");
+                Field resolvedInputActive = keyboardInput.getField("flowing$inputActive");
+                Field resolvedInputCameraYaw = keyboardInput.getField("flowing$inputCameraYaw");
+                Field resolvedInputYaw = keyboardInput.getField("flowing$inputYaw");
+                motionYaw = resolvedMotionYaw;
+                motionPitch = resolvedMotionPitch;
+                motionFix = resolvedMotionFix;
+                inputActive = resolvedInputActive;
+                inputCameraYaw = resolvedInputCameraYaw;
+                inputYaw = resolvedInputYaw;
+                motionActive = resolvedMotionActive;
             }
             boolean active = sentRotation != null && Minecraft.getInstance().player != null;
-            Rotation prev = prevSentRotation != null ? prevSentRotation : sentRotation;
-            motionActive.setBoolean(null, active);
+            motionActive.setBoolean(null, false);
+            inputActive.setBoolean(null, false);
             motionFix.setInt(null, activeMovementFix.ordinal());
-            inputActive.setBoolean(null, active && activeMovementFix == MovementFix.SILENT);
-            pickActive.setBoolean(null, active);
             if (active) {
                 motionYaw.setFloat(null, sentRotation.yaw());
                 motionPitch.setFloat(null, sentRotation.pitch());
                 inputYaw.setFloat(null, sentRotation.yaw());
                 inputCameraYaw.setFloat(null, Minecraft.getInstance().player.getYRot());
+                inputActive.setBoolean(null, activeMovementFix == MovementFix.SILENT);
+                motionActive.setBoolean(null, true);
+            }
+            motionFailureLogged = false;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError t) {
+            deactivate(motionActive);
+            deactivate(inputActive);
+            if (!motionFailureLogged) {
+                Flowing.LOGGER.warn("Rotation movement/input hooks unavailable; will retry", t);
+                motionFailureLogged = true;
+            }
+        }
+    }
+
+    private static void pushPickFields() {
+        try {
+            if (pickActive == null) {
+                Class<?> gameRenderer = Class.forName("net.minecraft.client.renderer.GameRenderer");
+                Field resolvedPickActive = gameRenderer.getField("flowing$pickActive");
+                Field resolvedPickYaw = gameRenderer.getField("flowing$pickYaw");
+                Field resolvedPickPitch = gameRenderer.getField("flowing$pickPitch");
+                Field resolvedPickYawO = gameRenderer.getField("flowing$pickYawO");
+                Field resolvedPickPitchO = gameRenderer.getField("flowing$pickPitchO");
+                pickYaw = resolvedPickYaw;
+                pickPitch = resolvedPickPitch;
+                pickYawO = resolvedPickYawO;
+                pickPitchO = resolvedPickPitchO;
+                pickActive = resolvedPickActive;
+            }
+            boolean active = sentRotation != null && Minecraft.getInstance().player != null;
+            pickActive.setBoolean(null, false);
+            if (active) {
+                Rotation prev = prevSentRotation != null ? prevSentRotation : sentRotation;
                 pickYaw.setFloat(null, sentRotation.yaw());
                 pickPitch.setFloat(null, sentRotation.pitch());
                 pickYawO.setFloat(null, prev.yaw());
                 pickPitchO.setFloat(null, prev.pitch());
+                pickActive.setBoolean(null, true);
             }
-        } catch (Throwable t) {
-            reflectFailed = true; // patches not woven (yet) — interceptor rewrite still applies
+            pickFailureLogged = false;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError t) {
+            deactivate(pickActive);
+            if (!pickFailureLogged) {
+                Flowing.LOGGER.warn("Rotation raytrace hook unavailable; will retry", t);
+                pickFailureLogged = true;
+            }
         }
     }
 
-    // ---- reserved hooks (no effect until their ASM patches exist) ----
+    private static void deactivate(Field field) {
+        if (field == null) return;
+        try {
+            field.setBoolean(null, false);
+        } catch (IllegalAccessException | RuntimeException | LinkageError ignored) {
+            // Keep the original hook initialization failure as the useful diagnostic.
+        }
+    }
 
     /** Refresh the camera yaw after mouse input, before LocalPlayer's rotation swap. */
     public static void prepareMovementInput() {
@@ -226,7 +276,7 @@ public final class RotationManager {
         return sentRotation != null && activeMovementFix != MovementFix.OFF ? sentRotation.yaw() : null;
     }
 
-    /** Reserved (raytrace): the rotation pick/attack raycasts should use. */
+    /** The rotation pick/attack raycasts should use. */
     public static Rotation getRayTraceRotation() {
         return sentRotation;
     }

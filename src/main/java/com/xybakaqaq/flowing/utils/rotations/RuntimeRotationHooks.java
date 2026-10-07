@@ -5,14 +5,23 @@ import java.util.Deque;
 import java.util.function.Function;
 import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
 import com.xybakaqaq.flowing.modules.impl.movement.Speed;
+import com.xybakaqaq.flowing.modules.impl.movement.Sprint;
 import com.xybakaqaq.flowing.modules.impl.combat.Velocity;
+import com.xybakaqaq.flowing.modules.impl.combat.Criticals;
+import com.xybakaqaq.flowing.modules.impl.combat.FakeLag;
+import com.xybakaqaq.flowing.modules.impl.combat.SuperKnockback;
+import com.xybakaqaq.flowing.modules.impl.combat.KillAura;
+import com.xybakaqaq.flowing.modules.impl.player.InventoryHelper;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
+import net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket;
+import net.minecraft.network.protocol.Packet;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Input;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec2;
 
 /** Client callbacks for schema-preserving hot patches; vanilla only sees JDK Function. */
@@ -30,16 +39,58 @@ public final class RuntimeRotationHooks {
         bind(PLAYER, "postTick", RuntimeRotationHooks::postTick);
         bind(PLAYER, "preAiStep", value -> aiStep(value, true));
         bind(PLAYER, "postAiStep", value -> aiStep(value, false));
+        bind(PLAYER, "postApplyInput", RuntimeRotationHooks::postApplyInput);
         bind(RENDERER, "prePick", RuntimeRotationHooks::prePick);
         bind(RENDERER, "postPick", RuntimeRotationHooks::postPick);
         bind("net.minecraft.client.player.KeyboardInput", "correctMovementInput", RuntimeRotationHooks::correctInput);
         bind("net.minecraft.client.multiplayer.ClientPacketListener", "observeMotion", value -> {
             Velocity.observeMotion((ClientboundSetEntityMotionPacket) value);
+            Velocity.afterIncoming((Packet<?>) value);
+            FakeLag.onIncoming((Packet<?>) value);
             return false;
+        });
+        bind("net.minecraft.client.multiplayer.ClientPacketListener", "observeIncoming", value -> {
+            Velocity.afterIncoming((Packet<?>) value);
+            FakeLag.onIncoming((Packet<?>) value);
+            return false;
+        });
+        bind("net.minecraft.client.multiplayer.ClientPacketListener", "beforeWorldChange", value -> {
+            FakeLag.beforeWorldChange();
+            return false;
+        });
+        bind("net.minecraft.client.multiplayer.MultiPlayerGameMode", "observeAttack", value -> {
+            SuperKnockback.onAttack((Entity) value);
+            Criticals.onAttack((Entity) value);
+            return false;
+        });
+        System.getProperties().put("flowing.callback.killaura.attack", (Function<Object, Object>) value -> {
+            Object[] arguments = (Object[]) value;
+            return KillAura.skipLocalAttack((Player) arguments[0], (Entity) arguments[1]);
         });
         System.getProperties().put("flowing.callback.inventoryInput", (Function<Object, Object>) value -> {
             ClientInput input = (ClientInput) value;
             return finishInput(input, input.getMoveVector());
+        });
+        System.getProperties().put("flowing.callback.superknockback.sprintState", (Function<Object, Object>) value -> {
+            Object[] arguments = (Object[]) value;
+            return SuperKnockback.synchronizeSprintCache((LocalPlayer) arguments[0], (Boolean) arguments[1]);
+        });
+        System.getProperties().put("flowing.callback.superknockback.canStart", (Function<Object, Object>) value -> {
+            Object[] arguments = (Object[]) value;
+            return (Boolean) arguments[1] && (arguments[0] != Minecraft.getInstance().player
+                    || !SuperKnockback.shouldPreventSprint());
+        });
+        System.getProperties().put("flowing.callback.superknockback.shouldStop", (Function<Object, Object>) value -> {
+            Object[] arguments = (Object[]) value;
+            return (Boolean) arguments[1] || arguments[0] == Minecraft.getInstance().player
+                    && SuperKnockback.shouldPreventSprint();
+        });
+        System.getProperties().put("flowing.callback.inventory.contents", (Function<Object, Object>) value -> {
+            Object[] arguments = (Object[]) value;
+            if (arguments[0] == Minecraft.getInstance().getConnection()) {
+                InventoryHelper.observeContainerContent((ClientboundContainerSetContentPacket) arguments[1]);
+            }
+            return false;
         });
     }
 
@@ -60,7 +111,13 @@ public final class RuntimeRotationHooks {
         Deque<Snapshot> stack = MOTION.get();
         if (!stack.isEmpty()) {
             Snapshot saved = stack.pop();
-            if (saved.active) saved.restore(false);
+            if (saved.active) {
+                saved.restore(false);
+                // baseTick observed the physics rotation; camera history must
+                // instead contain the real view at the beginning of this tick.
+                saved.entity.yRotO = saved.yaw;
+                saved.entity.xRotO = saved.pitch;
+            }
         }
         return false;
     }
@@ -73,6 +130,20 @@ public final class RuntimeRotationHooks {
                 Rotation rotation = RotationManager.getSentRotation();
                 if (rotation != null) setRotation((Entity) value, rotation);
             }
+        }
+        return false;
+    }
+
+    private static Object postApplyInput(Object value) {
+        LocalPlayer player = (LocalPlayer) value;
+        Snapshot saved = MOTION.get().peek();
+        if (saved != null && saved.active && saved.entity == player
+                && RotationManager.getActiveMovementFix() != MovementFix.OFF
+                && Minecraft.getInstance().getCameraEntity() == player) {
+            // Mirror vanilla hand sway using the camera, without changing the
+            // yaw/pitch that jumping, travel and movement packets still need.
+            player.xBob = player.xBobO + (saved.pitch - player.xBobO) * 0.5F;
+            player.yBob = player.yBobO + (saved.yaw - player.yBobO) * 0.5F;
         }
         return false;
     }
@@ -99,9 +170,11 @@ public final class RuntimeRotationHooks {
 
     private static Vec2 finishInput(ClientInput input, Vec2 movement) {
         Vec2 corrected = InvMove.correctInput(input, movement);
+        Criticals.correctInput(input);
         Speed.correctInput(input, corrected);
         Velocity.correctInput(input);
-        return corrected;
+        Sprint.correctInput(input, corrected);
+        return SuperKnockback.correctInput(input, corrected);
     }
 
     private static Object prePick(Object value) {

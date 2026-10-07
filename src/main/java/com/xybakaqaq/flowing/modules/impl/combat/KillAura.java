@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
 import net.minecraft.util.Mth;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
@@ -22,6 +23,7 @@ import net.minecraft.world.phys.Vec3;
 
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
+import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
@@ -31,7 +33,7 @@ import com.xybakaqaq.flowing.utils.rotations.RotationManager;
 import com.xybakaqaq.flowing.utils.rotations.MovementFix;
 
 /**
- * KillAura, ported from OpenZen with Grim-safe constraints: silent-rotation
+ * KillAura, ported from OpenZen: silent-rotation
  * combat with target switching, 1.8/1.9 delay modes and keep-sprint. Attack
  * reach is capped at vanilla's 3.0 and every swing is gated on the active
  * rotation's ray actually intersecting the hitbox (Grim Hitboxes). Attacks go
@@ -39,6 +41,7 @@ import com.xybakaqaq.flowing.utils.rotations.MovementFix;
  */
 public class KillAura extends Module {
     private static final double ATTACK_REACH = 3.0; // vanilla
+    private static final ThreadLocal<Entity> KEEP_SPRINT_TARGET = new ThreadLocal<>();
 
     private final BooleanSetting players = addSetting(new BooleanSetting("Players", true));
     private final BooleanSetting mobs = addSetting(new BooleanSetting("Mobs", true));
@@ -66,7 +69,6 @@ public class KillAura extends Module {
     private int targetIndex;
     private int attackTimes;
     private float attacks;
-    private int sprintTickCounter;
     private int sprintCounter;
 
     public KillAura() {
@@ -114,7 +116,6 @@ public class KillAura extends Module {
         targetIndex = 0;
         attackTimes = 0;
         attacks = 0.0f;
-        sprintTickCounter = 0;
         sprintCounter = 0;
     }
 
@@ -164,27 +165,12 @@ public class KillAura extends Module {
             return;
         }
 
-        if (keepSprint.isEnabled()) {
-            // mimic vanilla's sprint reset: drop sprint every other tick
-            sprintTickCounter++;
-            if (sprintTickCounter % 2 == 0) {
-                mc.player.setSprinting(false);
-            }
-        }
-
         if (delayMode.is("1.8")) {
             float apsValue = maxAps.getValue().floatValue();
             float minApsValue = minAps.getValue().floatValue();
-            if (keepSprint.isEnabled()) {
-                apsValue *= 2.0f;
-                minApsValue *= 2.0f;
-            }
             attacks += (float) (minApsValue
                     + ThreadLocalRandom.current().nextDouble() * (apsValue - minApsValue)) / 20.0f;
             while (attacks >= 1.0f) {
-                if (keepSprint.isEnabled() && sprintTickCounter % 2 != 0) {
-                    break; // keep-sprint: swing every other tick only
-                }
                 doAttack();
                 attacks -= 1.0f;
             }
@@ -228,8 +214,25 @@ public class KillAura extends Module {
         if (rotation == null || reachDistance(entity) > ATTACK_REACH || !rotationHits(entity, rotation)) {
             return false;
         }
+        if (Criticals.shouldWaitForCrit(entity)) return false;
         attackTimes++;
-        mc.gameMode.attack(mc.player, entity);
+        float cameraYaw = mc.player.getYRot();
+        Float movementYaw = RotationManager.getMovementYaw();
+        Entity previousAttack = KEEP_SPRINT_TARGET.get();
+        KEEP_SPRINT_TARGET.set(entity);
+        try {
+            // Attack runs before LocalPlayer.tick's rotation swap. LB also corrects
+            // attack knockback/sweep yaw when movement correction is enabled.
+            if (movementYaw != null) mc.player.setYRot(movementYaw);
+            // The game mode still synchronizes the held slot, runs our attack observers,
+            // sends the attack and resets cooldown. KeepSprint only skips its
+            // local Player.attack prediction, as LiquidBounce does.
+            mc.gameMode.attack(mc.player, entity);
+        } finally {
+            if (previousAttack == null) KEEP_SPRINT_TARGET.remove();
+            else KEEP_SPRINT_TARGET.set(previousAttack);
+            if (movementYaw != null) mc.player.setYRot(cameraYaw);
+        }
         mc.player.swing(InteractionHand.MAIN_HAND);
         if (moreParticles.isEnabled() && entity instanceof LivingEntity) {
             mc.player.magicCrit(entity);
@@ -237,6 +240,21 @@ public class KillAura extends Module {
         }
         if (delayMode.is("1.9")) {
             sprintCounter = (int) mc.player.getCurrentItemAttackStrengthDelay();
+        }
+        return true;
+    }
+
+    /** Only bypass local attack prediction for the attack currently issued by KillAura. */
+    public static boolean skipLocalAttack(Player player, Entity entity) {
+        Entity attackTarget = KEEP_SPRINT_TARGET.get();
+        if (player != mc.player || attackTarget == null || attackTarget != entity) return false;
+        KillAura module = ModuleManager.getInstance().getModule(KillAura.class);
+        if (module == null || !module.isEnabled() || !module.keepSprint.isEnabled()
+                || SuperKnockback.shouldPreventSprint()) return false;
+        if (entity instanceof LivingEntity && Criticals.wouldDoCriticalHit()) {
+            player.level().playSound(null, player.getX(), player.getY(), player.getZ(),
+                    SoundEvents.PLAYER_ATTACK_CRIT, player.getSoundSource(), 1.0F, 1.0F);
+            player.crit(entity);
         }
         return true;
     }

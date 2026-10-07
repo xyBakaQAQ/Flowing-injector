@@ -15,6 +15,7 @@ import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldNode;
+import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.InsnNode;
 import org.objectweb.asm.tree.IntInsnNode;
@@ -28,21 +29,25 @@ import org.objectweb.asm.tree.VarInsnNode;
 import com.xybakaqaq.flowing.asm.annotation.Inject;
 
 /**
- * Shared weaving core of the ASM framework: parses {@code @Patch}/{@code @Inject}
+ * Weaving core of the ASM framework: parses {@code @Patch}/{@code @Inject}
  * annotations from patch class bytes and weaves property-gated constant returns
- * into target methods. Used by both the ModLauncher startup path
- * ({@link PatchTransformer}) and the JVMTI hot-injection path
- * ({@code JvmtiBridge}).
+ * into target methods for the JVMTI hot-injection path ({@code JvmtiBridge}).
  */
 public final class PatchEngine {
     /** Patch classes (dotted binary names) applied by this framework. */
     public static final List<String> PATCH_CLASSES = List.of(
+            "com.xybakaqaq.flowing.patch.MinecraftPatch",
+            "com.xybakaqaq.flowing.patch.LevelRendererPatch",
             "com.xybakaqaq.flowing.patch.LightTexturePatch",
             "com.xybakaqaq.flowing.patch.ChatComponentPatch",
             "com.xybakaqaq.flowing.patch.CameraPatch",
             "com.xybakaqaq.flowing.patch.GameRendererPatch",
             "com.xybakaqaq.flowing.patch.ConnectionPatch",
             "com.xybakaqaq.flowing.patch.ClientPacketListenerPatch",
+            "com.xybakaqaq.flowing.patch.MultiPlayerGameModePatch",
+            "com.xybakaqaq.flowing.patch.PlayerPatch",
+            "com.xybakaqaq.flowing.patch.InventoryPatch",
+            "com.xybakaqaq.flowing.patch.ItemInHandRendererPatch",
             "com.xybakaqaq.flowing.patch.LocalPlayerPatch",
             "com.xybakaqaq.flowing.patch.KeyboardInputPatch",
             "com.xybakaqaq.flowing.patch.KeyboardHandlerPatch",
@@ -52,7 +57,7 @@ public final class PatchEngine {
     private static final String PATCH_DESC = "Lcom/xybakaqaq/flowing/asm/annotation/Patch;";
     private static final String INJECT_DESC = "Lcom/xybakaqaq/flowing/asm/annotation/Inject;";
 
-    public record Hook(String method, String desc, Inject.At at, String invoke, int invokeOrdinal,
+    public record Hook(String method, String desc, Inject.At at, String invoke, String field, int invokeOrdinal,
                        String callback, int callbackArg, String module, String returnValue) {
     }
 
@@ -124,7 +129,7 @@ public final class PatchEngine {
             AnnotationNode inject = findAnnotation(method.visibleAnnotations, method.invisibleAnnotations, INJECT_DESC);
             if (inject != null) {
                 hooks.add(new Hook(value(inject, "method"), value(inject, "desc"), atValue(inject),
-                        value(inject, "invoke", ""), value(inject, "invokeOrdinal", 0),
+                        value(inject, "invoke", ""), value(inject, "field", ""), value(inject, "invokeOrdinal", 0),
                         value(inject, "callback", ""), value(inject, "callbackArg", 0),
                         value(inject, "module", ""), value(inject, "returnValue", "")));
             } else if (!method.name.equals("<init>") && !method.name.equals("<clinit>")) {
@@ -139,32 +144,19 @@ public final class PatchEngine {
     // ---- weaving ----
 
     /**
-     * Applies all hooks of the patch to the target class, weaving the module check.
+     * Applies the installed patch's hooks, retaining explicit {@code prop:} gates.
+     * Ordinary module hooks are installed or removed by retransformation on toggle.
      *
      * @return the number of patched methods
      */
     public static int apply(ClassNode targetNode, PatchDef patch) {
-        return apply(targetNode, patch, true);
-    }
-
-    /**
-     * Applies all hooks of the patch to the target class.
-     *
-     * @param weaveModuleCheck whether to weave the {@code @Inject#module}
-     *                         check. The JVMTI hot-injection path passes
-     *                         false: in modular runtimes patched vanilla
-     *                         classes cannot link against client classes, so
-     *                         toggling is done by retransforming instead.
-     * @return the number of patched methods
-     */
-    public static int apply(ClassNode targetNode, PatchDef patch, boolean weaveModuleCheck) {
         copySyntheticMembers(targetNode, patch);
         int patched = 0;
         for (Hook hook : patch.hooks()) {
             boolean applied = false;
             for (MethodNode method : targetNode.methods) {
                 if (method.name.equals(hook.method()) && method.desc.equals(hook.desc())) {
-                    weave(method, hook, weaveModuleCheck, targetNode.name);
+                    weave(method, hook, targetNode.name);
                     applied = true;
                     patched++;
                 }
@@ -247,12 +239,13 @@ public final class PatchEngine {
         return false;
     }
 
-    private static void weave(MethodNode method, Hook hook, boolean weaveModuleCheck, String targetOwner) {
-        // prop: gates only reference java.lang.Boolean, which vanilla classes can
-        // always link against — weave them even on the JVMTI path (where client
-        // classes are NOT linkable, so ModuleManager gates must be skipped).
-        boolean weaveGate = !hook.module().isEmpty()
-                && (weaveModuleCheck || hook.module().startsWith("prop:"));
+    private static void weave(MethodNode method, Hook hook, String targetOwner) {
+        boolean weaveGate = hook.module().startsWith("prop:");
+        if (hook.callback().startsWith("prop-value:") || hook.callback().startsWith("prop-field:")
+                || hook.callback().startsWith("prop-receiver:")) {
+            weaveValueCallback(method, hook, targetOwner);
+            return;
+        }
         if (!hook.callback().isEmpty()) {
             weaveCallback(method, hook, weaveGate, targetOwner);
             return;
@@ -273,12 +266,101 @@ public final class PatchEngine {
         }
     }
 
+    /** Wrap an access/call value, optionally synchronizing a field owned by this instance. */
+    private static void weaveValueCallback(MethodNode method, Hook hook, String targetOwner) {
+        if (hook.invoke().isEmpty() == hook.field().isEmpty()) {
+            throw new IllegalStateException("Value callback requires exactly one invoke or field target");
+        }
+        boolean writeField = hook.callback().startsWith("prop-field:");
+        boolean captureReceiver = hook.callback().startsWith("prop-receiver:");
+        if (writeField && (hook.field().isEmpty() || (method.access & Opcodes.ACC_STATIC) != 0)) {
+            throw new IllegalStateException("Field callback requires an instance method and a field target");
+        }
+        if (captureReceiver && !hook.field().isEmpty()) {
+            throw new IllegalStateException("Receiver callback requires an invocation target");
+        }
+        String prefix = writeField ? "prop-field:" : captureReceiver ? "prop-receiver:" : "prop-value:";
+        String key = hook.callback().substring(prefix.length());
+        if (!hook.field().isEmpty()) {
+            String field = hook.field();
+            int colon = field.lastIndexOf(':');
+            int dot = colon < 0 ? -1 : field.lastIndexOf('.', colon);
+            if (dot <= 0 || colon <= dot + 1 || colon == field.length() - 1) {
+                throw new IllegalStateException("Invalid field target: " + field);
+            }
+            String owner = field.substring(0, dot);
+            String name = field.substring(dot + 1, colon);
+            String desc = field.substring(colon + 1);
+            if (writeField && !owner.equals(targetOwner)) {
+                throw new IllegalStateException("Field callback must target a field of the patched class: " + field);
+            }
+            Type type = Type.getType(desc);
+            boolean found = false;
+            for (AbstractInsnNode node : method.instructions.toArray()) {
+                if (node instanceof FieldInsnNode read && read.getOpcode() == Opcodes.GETFIELD
+                        && read.owner.equals(owner) && read.name.equals(name) && read.desc.equals(desc)) {
+                    if (writeField) {
+                        AbstractInsnNode receiver = read.getPrevious();
+                        while (receiver != null && receiver.getOpcode() < 0) receiver = receiver.getPrevious();
+                        if (!(receiver instanceof VarInsnNode load) || load.getOpcode() != Opcodes.ALOAD
+                                || load.var != 0) {
+                            throw new IllegalStateException("Field callback requires a direct this field read: " + field);
+                        }
+                    }
+                    InsnList callback = RuntimePatchEngine.propertyValueCallback(method, key, type);
+                    if (writeField) {
+                        int resultLocal = method.maxLocals;
+                        method.maxLocals += type.getSize();
+                        callback.add(new VarInsnNode(type.getOpcode(Opcodes.ISTORE), resultLocal));
+                        callback.add(new VarInsnNode(Opcodes.ALOAD, 0));
+                        callback.add(new VarInsnNode(type.getOpcode(Opcodes.ILOAD), resultLocal));
+                        callback.add(new FieldInsnNode(Opcodes.PUTFIELD, owner, name, desc));
+                        callback.add(new VarInsnNode(type.getOpcode(Opcodes.ILOAD), resultLocal));
+                    }
+                    method.instructions.insert(read, callback);
+                    found = true;
+                }
+            }
+            if (!found) throw new IllegalStateException("Field target not found: " + method.name + " -> " + field);
+            return;
+        }
+        String invoke = hook.invoke();
+        int paren = invoke.indexOf('(');
+        int dot = invoke.lastIndexOf('.', paren);
+        if (paren <= 0 || dot <= 0) throw new IllegalStateException("Invalid invoke target: " + invoke);
+        String owner = invoke.substring(0, dot);
+        String name = invoke.substring(dot + 1, paren);
+        String desc = invoke.substring(paren);
+        int ordinal = 0;
+        for (AbstractInsnNode node : method.instructions.toArray()) {
+            if (node instanceof MethodInsnNode call && call.owner.equals(owner) && call.name.equals(name)
+                    && call.desc.equals(desc) && ordinal++ == hook.invokeOrdinal()) {
+                int receiverLocal = -1;
+                if (captureReceiver) {
+                    if (call.getOpcode() == Opcodes.INVOKESTATIC || Type.getArgumentTypes(desc).length != 0) {
+                        throw new IllegalStateException("Receiver callback requires a zero-argument instance call: " + invoke);
+                    }
+                    receiverLocal = method.maxLocals++;
+                    InsnList capture = new InsnList();
+                    capture.add(new InsnNode(Opcodes.DUP));
+                    capture.add(new VarInsnNode(Opcodes.ASTORE, receiverLocal));
+                    method.instructions.insertBefore(call, capture);
+                }
+                method.instructions.insert(call, RuntimePatchEngine.propertyValueCallback(
+                        method, key, Type.getReturnType(desc), receiverLocal));
+                return;
+            }
+        }
+        throw new IllegalStateException("Invoke target not found: " + method.name + " -> " + invoke
+                + " (ordinal " + hook.invokeOrdinal() + ")");
+    }
+
     /**
      * Redirect mode: replaces the value produced by the matched invocation with
-     * the hook's constant. With a module gate, the original call stays as the
-     * fall-through path; without one (JVMTI push model) the call is replaced outright.
+     * the hook's constant. With a property gate, the original call stays as the
+     * fall-through path; without one the installed hook replaces the call outright.
      */
-    private static void weaveInvokeRedirect(MethodNode method, Hook hook, boolean weaveModuleCheck) {
+    private static void weaveInvokeRedirect(MethodNode method, Hook hook, boolean weaveGate) {
         String invoke = hook.invoke();
         int paren = invoke.indexOf('(');
         int dot = invoke.lastIndexOf('.', paren);
@@ -305,8 +387,8 @@ public final class PatchEngine {
 
         Type returnType = Type.getReturnType(desc);
 
-        if (weaveModuleCheck && !hook.module().isEmpty()) {
-            // gate: stash receiver+args in fresh locals, check the module,
+        if (weaveGate) {
+            // Stash receiver+args in fresh locals, check the property,
             // then either emit the constant or reload and run the original call
             List<Type> stackTypes = new ArrayList<>();
             if (target.getOpcode() != Opcodes.INVOKESTATIC) {
@@ -324,7 +406,7 @@ public final class PatchEngine {
             for (int i = stackTypes.size() - 1; i >= 0; i--) {
                 gate.add(new VarInsnNode(stackTypes.get(i).getOpcode(Opcodes.ISTORE), localIndex(stackTypes, baseLocal, i)));
             }
-            buildModuleCheck(gate, hook.module(), origLabel);
+            buildPropertyCheck(gate, hook.module(), origLabel);
             emitConstant(gate, returnType, hook.returnValue());
             gate.add(new JumpInsnNode(Opcodes.GOTO, endLabel));
             gate.add(origLabel);
@@ -365,39 +447,19 @@ public final class PatchEngine {
         }
     }
 
-    private static void buildModuleCheck(InsnList insn, String module, LabelNode failLabel) {
-        if (module.startsWith("prop:")) {
-            // if (!Boolean.getBoolean(prop)) goto failLabel — linkable from vanilla
-            insn.add(new LdcInsnNode(module.substring(5)));
-            insn.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Boolean", "getBoolean",
-                    "(Ljava/lang/String;)Z", false));
-            insn.add(new JumpInsnNode(Opcodes.IFEQ, failLabel));
-            return;
-        }
-        // Module module = ModuleManager.getInstance().getModule(name);
-        // if (module == null || !module.isEnabled()) goto failLabel;
-        insn.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "com/xybakaqaq/flowing/modules/ModuleManager",
-                "getInstance", "()Lcom/xybakaqaq/flowing/modules/ModuleManager;", false));
-        insn.add(new LdcInsnNode(module));
-        insn.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "com/xybakaqaq/flowing/modules/ModuleManager",
-                "getModule", "(Ljava/lang/String;)Lcom/xybakaqaq/flowing/modules/Module;", false));
-        LabelNode moduleFound = new LabelNode();
-        insn.add(new InsnNode(Opcodes.DUP));
-        insn.add(new JumpInsnNode(Opcodes.IFNONNULL, moduleFound));
-        insn.add(new InsnNode(Opcodes.POP));
-        insn.add(new JumpInsnNode(Opcodes.GOTO, failLabel));
-        insn.add(moduleFound);
-        insn.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "com/xybakaqaq/flowing/modules/Module",
-                "isEnabled", "()Z", false));
+    private static void buildPropertyCheck(InsnList insn, String propertyGate, LabelNode failLabel) {
+        insn.add(new LdcInsnNode(propertyGate.substring("prop:".length())));
+        insn.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/Boolean", "getBoolean",
+                "(Ljava/lang/String;)Z", false));
         insn.add(new JumpInsnNode(Opcodes.IFEQ, failLabel));
     }
 
-    private static InsnList buildInjection(MethodNode method, Hook hook, boolean weaveModuleCheck) {
+    private static InsnList buildInjection(MethodNode method, Hook hook, boolean weaveGate) {
         InsnList insn = new InsnList();
         LabelNode continueLabel = null;
-        if (weaveModuleCheck && !hook.module().isEmpty()) {
+        if (weaveGate) {
             continueLabel = new LabelNode();
-            buildModuleCheck(insn, hook.module(), continueLabel);
+            buildPropertyCheck(insn, hook.module(), continueLabel);
         }
         emitConstantReturn(insn, method, hook.returnValue());
         if (continueLabel != null) {
@@ -463,6 +525,12 @@ public final class PatchEngine {
     private static InsnList buildCallbackInjection(MethodNode method, Hook hook, boolean weaveGate,
                                                    String targetOwner) {
         String callback = hook.callback();
+        if (callback.startsWith("prop-observe:")) {
+            return RuntimePatchEngine.propertyObserver(method, callback.substring("prop-observe:".length()));
+        }
+        if (callback.startsWith("prop-this:")) {
+            return RuntimePatchEngine.propertyCallback(method, callback.substring(10), true);
+        }
         if (callback.startsWith("prop:")) {
             return RuntimePatchEngine.propertyCallback(method, callback.substring(5));
         }
@@ -482,7 +550,7 @@ public final class PatchEngine {
         LabelNode continueLabel = new LabelNode();
         InsnList insn = new InsnList();
         if (weaveGate) {
-            buildModuleCheck(insn, hook.module(), continueLabel);
+            buildPropertyCheck(insn, hook.module(), continueLabel);
         }
         if (selfCall) {
             // this.flowing$<name>([argN]) — the member was copied in by
