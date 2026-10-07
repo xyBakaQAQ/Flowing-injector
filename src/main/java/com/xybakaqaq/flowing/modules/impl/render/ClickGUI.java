@@ -2,7 +2,7 @@ package com.xybakaqaq.flowing.modules.impl.render;
 
 import org.lwjgl.glfw.GLFW;
 
-import com.xybakaqaq.flowing.render.gui.clickgui.ClickGuiScreen;
+import com.xybakaqaq.flowing.render.gui.ClickGuiScreen;
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 

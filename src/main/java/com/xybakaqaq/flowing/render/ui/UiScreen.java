@@ -1,11 +1,11 @@
-package com.xybakaqaq.flowing.render.gui.ui;
+package com.xybakaqaq.flowing.render.ui;
 
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
 /**
- * Base screen for the {@link com.xybakaqaq.flowing.render.gui.ui} framework. Hosts a single root component
+ * Base screen for the {@link com.xybakaqaq.flowing.render.ui} framework. Hosts a single root component
  * tree and:
  * <ul>
  *   <li>lays it out (flexbox) every frame to the full screen,</li>
@@ -17,7 +17,7 @@ import net.minecraft.network.chat.Component;
  */
 public abstract class UiScreen extends Screen {
 
-    protected com.xybakaqaq.flowing.render.gui.ui.Component root;
+    protected com.xybakaqaq.flowing.render.ui.Component root;
     private long lastNanos;
 
     protected UiScreen(Component title) {
@@ -25,7 +25,7 @@ public abstract class UiScreen extends Screen {
     }
 
     /** Builds the root component tree. Called on open and on resize. */
-    protected abstract com.xybakaqaq.flowing.render.gui.ui.Component build();
+    protected abstract com.xybakaqaq.flowing.render.ui.Component build();
 
     /** Dim backdrop color drawn behind the UI (override to taste). */
     protected int dim() {

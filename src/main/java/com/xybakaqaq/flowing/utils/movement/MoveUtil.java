@@ -13,7 +13,7 @@ import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 
-import com.xybakaqaq.flowing.render.gui.clickgui.ClickGuiScreen;
+import com.xybakaqaq.flowing.render.gui.ClickGuiScreen;
 
 /**
  * Movement-key plumbing for InvMove/Eagle: forces the movement {@link KeyMapping}s

@@ -10,8 +10,8 @@ import com.xybakaqaq.flowing.modules.impl.combat.Velocity;
 import com.xybakaqaq.flowing.modules.impl.combat.Criticals;
 import com.xybakaqaq.flowing.modules.impl.combat.FakeLag;
 import com.xybakaqaq.flowing.modules.impl.combat.SuperKnockback;
-import com.xybakaqaq.flowing.modules.impl.combat.KillAura;
 import com.xybakaqaq.flowing.modules.impl.player.InventoryHelper;
+import com.xybakaqaq.flowing.utils.combat.CombatTarget;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.player.LocalPlayer;
@@ -21,7 +21,6 @@ import net.minecraft.network.protocol.Packet;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Input;
-import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec2;
 
 /** Client callbacks for schema-preserving hot patches; vanilla only sees JDK Function. */
@@ -59,13 +58,10 @@ public final class RuntimeRotationHooks {
             return false;
         });
         bind("net.minecraft.client.multiplayer.MultiPlayerGameMode", "observeAttack", value -> {
+            CombatTarget.onAttack((Entity) value);
             SuperKnockback.onAttack((Entity) value);
             Criticals.onAttack((Entity) value);
             return false;
-        });
-        System.getProperties().put("flowing.callback.killaura.attack", (Function<Object, Object>) value -> {
-            Object[] arguments = (Object[]) value;
-            return KillAura.skipLocalAttack((Player) arguments[0], (Entity) arguments[1]);
         });
         System.getProperties().put("flowing.callback.inventoryInput", (Function<Object, Object>) value -> {
             ClientInput input = (ClientInput) value;

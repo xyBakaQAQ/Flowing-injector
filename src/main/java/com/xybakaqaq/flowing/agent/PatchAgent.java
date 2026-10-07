@@ -1,101 +1,167 @@
 package com.xybakaqaq.flowing.agent;
 
 import java.io.File;
+import java.io.IOException;
+import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
+import java.lang.reflect.InvocationTargetException;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.util.Map;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.Enumeration;
+import java.util.HashSet;
+import java.util.Set;
+
 import com.xybakaqaq.flowing.utils.system.FileLogger;
 
-/**
- * Java-agent entry point of flowing-agent.jar. Runs on a JVM-owned thread
- * (attach listener), so the whole client bootstrap happens
- * here in pure Java: install the patch transformer, then start the client
- * (AgentMain) through a URLClassLoader parented on the game class loader.
- *
- * <p>Must stay free of Minecraft/NeoForge references: this class loads on the
- * system class loader, which cannot see game classes.
- */
+/** JDK-only attach entry; game types are loaded solely by the private client loader. */
 public final class PatchAgent {
     private static final String INSTRUMENTATION_KEY = "flowing.instrumentation";
-    private static volatile boolean transformerInstalled;
+    private static ClassFileTransformer transformer;
+    private static URLClassLoader clientLoader;
 
     private PatchAgent() {
     }
 
-    public static void agentmain(String args, Instrumentation inst) {
-        bootstrap(args, inst);
+    public static void agentmain(String args, Instrumentation instrumentation) {
+        prepareInstrumentation(instrumentation);
+        startClient(args, instrumentation);
     }
 
-    private static void bootstrap(String args, Instrumentation inst) {
-        install(inst);
-        startClient(args);
-    }
-
-    private static synchronized void install(Instrumentation inst) {
-        System.getProperties().put(INSTRUMENTATION_KEY, inst);
-        if (!transformerInstalled) {
-            inst.addTransformer(new FlowingTransformer(), true);
-            transformerInstalled = true;
+    private static synchronized void prepareInstrumentation(Instrumentation instrumentation) {
+        if (!instrumentation.isRetransformClassesSupported()) {
+            throw new IllegalStateException("This JVM does not support class retransformation");
         }
+        System.getProperties().put(INSTRUMENTATION_KEY, instrumentation);
     }
 
-    /** @return the Instrumentation stashed at attach, or null when not attached. */
     public static Instrumentation getInstrumentation() {
-        Object inst = System.getProperties().get(INSTRUMENTATION_KEY);
-        return inst instanceof Instrumentation ? (Instrumentation) inst : null;
+        Object value = System.getProperties().get(INSTRUMENTATION_KEY);
+        return value instanceof Instrumentation instrumentation ? instrumentation : null;
     }
 
-    // ---- client bootstrap (module system) ----
-
-    private static synchronized void startClient(String args) {
+    private static synchronized void startClient(String args, Instrumentation instrumentation) {
+        if (System.getProperty("flowing.agent.loaded") != null) return;
+        if (System.getProperty("flowing.agent.rollback.failed") != null) {
+            throw new IllegalStateException("Previous rollback failed; restart the game before attaching again");
+        }
+        File runtimeCopy = null;
+        URLClassLoader loader = null;
+        ClassFileTransformer candidate = null;
         try {
-            if (System.getProperty("flowing.agent.loaded") != null) {
-                return;
-            }
-            ClassLoader gameLoader = findGameClassLoader();
-            if (gameLoader == null) {
-                FileLogger.INSTANCE.warn("no game class loader found, modules not started");
-                return;
-            }
-            File jarFile = jarFile();
-            // Load the client from a private copy: if the agent jar is rebuilt
-            // (replaced on disk) while the game is running, the live ZipFile
-            // would read stale offsets and fail with "invalid LOC header" when
-            // lazily loading classes.
-            File runtimeCopy = File.createTempFile("flowing-agent-", ".jar");
+            ClassLoader gameLoader = findGameClassLoader(instrumentation);
+            if (gameLoader == null) throw new IllegalStateException("Minecraft client class loader was not found");
+            File jar = new File(PatchAgent.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            if (!jar.isFile()) throw new IllegalStateException("Attach requires the packaged flowing-agent.jar: " + jar);
+            // Keep lazy class reads stable when a later build replaces the original jar.
+            runtimeCopy = File.createTempFile("flowing-agent-", ".jar");
             runtimeCopy.deleteOnExit();
-            java.nio.file.Files.copy(jarFile.toPath(), runtimeCopy.toPath(),
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            URL[] urls = {runtimeCopy.toURI().toURL()};
-            // NOTE: never closed on purpose — the client keeps loading classes
-            // lazily (event handlers, modules) for the rest of the game's life.
-            URLClassLoader agentLoader = new URLClassLoader(urls, gameLoader);
-            Class<?> agentMain = agentLoader.loadClass("com.xybakaqaq.flowing.agent.AgentMain");
-            agentMain.getMethod("onAttach", String.class).invoke(null, args != null ? args : "");
-        } catch (Throwable t) {
-            FileLogger.INSTANCE.error("failed to start client", t);
+            Files.copy(jar.toPath(), runtimeCopy.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            loader = new ClientClassLoader(runtimeCopy.toURI().toURL(), gameLoader);
+            // The client and its patch definitions must come from the same immutable jar copy.
+            candidate = (ClassFileTransformer) loader.loadClass("com.xybakaqaq.flowing.agent.FlowingTransformer")
+                    .getConstructor().newInstance();
+            instrumentation.addTransformer(candidate, true);
+            transformer = candidate;
+            Class<?> entry = loader.loadClass("com.xybakaqaq.flowing.agent.AgentMain");
+            entry.getMethod("onAttach", String.class).invoke(null, args != null ? args : "");
+            clientLoader = loader;
+        } catch (Exception | LinkageError failure) {
+            Throwable cause = failure instanceof InvocationTargetException invocation ? invocation.getCause() : failure;
+            boolean rollbackFailed = System.getProperty("flowing.agent.rollback.failed") != null;
+            if (!rollbackFailed && candidate != null) {
+                try {
+                    instrumentation.removeTransformer(candidate);
+                    transformer = null;
+                } catch (RuntimeException removeFailure) {
+                    cause.addSuppressed(removeFailure);
+                    System.setProperty("flowing.agent.rollback.failed", "true");
+                    rollbackFailed = true;
+                }
+            }
+            if (rollbackFailed) {
+                // An event listener or method hook may still need this loader until process exit.
+                clientLoader = loader;
+            } else if (loader != null) {
+                try {
+                    loader.close();
+                } catch (Exception closeFailure) {
+                    cause.addSuppressed(closeFailure);
+                }
+            }
+            if (!rollbackFailed && runtimeCopy != null) {
+                try {
+                    Files.deleteIfExists(runtimeCopy.toPath());
+                } catch (Exception deleteFailure) {
+                    cause.addSuppressed(deleteFailure);
+                }
+            }
+            FileLogger.INSTANCE.error("Flowing attach failed", cause);
+            throw new IllegalStateException("Flowing attach failed: " + cause.getMessage(), cause);
         }
     }
 
-    /** The jar this class was loaded from. */
-    private static File jarFile() throws Exception {
-        return new File(PatchAgent.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-    }
-
-    /** Finds a class loader that can see Minecraft classes, by probing thread context loaders. */
-    private static ClassLoader findGameClassLoader() {
-        for (Map.Entry<Thread, StackTraceElement[]> entry : Thread.getAllStackTraces().entrySet()) {
-            ClassLoader loader = entry.getKey().getContextClassLoader();
-            if (loader == null) {
-                continue;
+    private static ClassLoader findGameClassLoader(Instrumentation instrumentation) {
+        for (Class<?> type : instrumentation.getAllLoadedClasses()) {
+            if (type.getName().equals("net.minecraft.client.Minecraft") && canSeeGame(type.getClassLoader())) {
+                return type.getClassLoader();
             }
-            try {
-                loader.loadClass("net.minecraft.client.Minecraft");
-                return loader;
-            } catch (Throwable ignored) {
-            }
+        }
+        Set<ClassLoader> checked = new HashSet<>();
+        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            ClassLoader loader = thread.getContextClassLoader();
+            if (loader != null && checked.add(loader) && canSeeGame(loader)) return loader;
         }
         return null;
+    }
+
+    private static boolean canSeeGame(ClassLoader loader) {
+        if (loader == null) return false;
+        try {
+            Class.forName("net.minecraft.client.Minecraft", false, loader);
+            Class.forName("net.neoforged.neoforge.common.NeoForge", false, loader);
+            return true;
+        } catch (ClassNotFoundException | LinkageError ignored) {
+            return false;
+        }
+    }
+
+    /** Client classes come from the attached jar; Minecraft/NeoForge remain owned by the game. */
+    private static final class ClientClassLoader extends URLClassLoader {
+        static {
+            registerAsParallelCapable();
+        }
+
+        private ClientClassLoader(URL jar, ClassLoader parent) {
+            super("Flowing client", new URL[]{jar}, parent);
+        }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            if (!name.startsWith("com.xybakaqaq.flowing.")) return super.loadClass(name, resolve);
+            synchronized (getClassLoadingLock(name)) {
+                Class<?> type = findLoadedClass(name);
+                if (type == null) type = findClass(name);
+                if (resolve) resolveClass(type);
+                return type;
+            }
+        }
+
+        @Override
+        public URL getResource(String name) {
+            // Patch metadata must match the jar that supplied the client classes.
+            if (isClientResource(name)) return findResource(name);
+            return super.getResource(name);
+        }
+
+        @Override
+        public Enumeration<URL> getResources(String name) throws IOException {
+            return isClientResource(name) ? findResources(name) : super.getResources(name);
+        }
+
+        private static boolean isClientResource(String name) {
+            return name.startsWith("com/xybakaqaq/flowing/") || name.startsWith("assets/flowing/");
+        }
     }
 }

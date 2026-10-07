@@ -11,12 +11,13 @@ import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
-import com.xybakaqaq.flowing.render.gui.notifications.NotificationOverlay;
+import com.xybakaqaq.flowing.modules.settings.NumberSetting;
+import com.xybakaqaq.flowing.render.hud.Notification;
 
 /**
  * HUD overlay module. Renders the list of enabled modules in the top-right
- * corner of the screen. Driven from ClientEvents via RenderGuiEvent.Post so
- * it works both when loaded as a mod and when hot-injected at runtime.
+ * corner of the screen and controls its target card and notifications.
+ * Driven from ClientEvents via RenderGuiEvent.Post after injection.
  */
 public class HUD extends Module {
     private static final int MARGIN = 4;
@@ -26,6 +27,9 @@ public class HUD extends Module {
 
     private final BooleanSetting background = addSetting(new BooleanSetting("Background", true));
     private final BooleanSetting notifications = addSetting(new BooleanSetting("Notifications", true));
+    private final NumberSetting blurStrength = addSetting(new NumberSetting("BlurStrength", 2.0, 0.0, 10.0, 0.5));
+    private final BooleanSetting targetHud = addSetting(new BooleanSetting("TargetHUD", true));
+    private final NumberSetting targetDistance = addSetting(new NumberSetting("TargetDistance", 6.0, 1.0, 10.0, 1.0));
     private static final Comparator<Entry> WIDTH_ORDER = Comparator.comparingInt((Entry entry) -> entry.width).reversed();
     private final List<Entry> entries = new ArrayList<>();
     private final List<Entry> enabledEntries = new ArrayList<>();
@@ -42,7 +46,9 @@ public class HUD extends Module {
     }
 
     public HUD() {
-        super("HUD", "Shows the enabled module list on screen", Category.RENDER);
+        super("HUD", "Shows module list, target card and notifications", Category.RENDER);
+        blurStrength.visibleWhen(() -> targetHud.isEnabled() || notifications.isEnabled());
+        targetDistance.inGroup("TargetHUD").visibleWhen(targetHud::isEnabled);
         setEnabled(true); // enabled by default
     }
 
@@ -50,9 +56,6 @@ public class HUD extends Module {
         if (!isEnabled() || mc.options.hideGui || mc.player == null) {
             return;
         }
-
-        if (notifications.isEnabled()) NotificationOverlay.render(guiGraphics);
-        else NotificationOverlay.clear();
 
         Font font = mc.font;
         if (entries.isEmpty()) {
@@ -96,8 +99,20 @@ public class HUD extends Module {
         return notifications.isEnabled();
     }
 
+    public boolean showsTargetHud() {
+        return targetHud.isEnabled();
+    }
+
+    public double targetHudDistance() {
+        return targetDistance.getValue();
+    }
+
+    public float blurStrength() {
+        return blurStrength.getValue().floatValue();
+    }
+
     @Override
     protected void onDisable() {
-        NotificationOverlay.clear();
+        Notification.clear();
     }
 }

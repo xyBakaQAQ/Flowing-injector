@@ -44,7 +44,10 @@ public final class FileLogger {
             writer.println("[flowing-agent] " + Instant.now() + " [" + level + "] " + formatted);
             if (failure != null) failure.printStackTrace(writer);
             writer.flush();
-            Path path = Path.of(System.getProperty("flowing.log.path", "flowing-agent.log"));
+            String override = System.getProperty("flowing.log.path");
+            Path path = override == null || override.isBlank() ? ClientFiles.log() : Path.of(override);
+            Path parent = path.toAbsolutePath().getParent();
+            if (parent != null) Files.createDirectories(parent);
             Files.writeString(path, output.toString(), StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (Exception ignored) {

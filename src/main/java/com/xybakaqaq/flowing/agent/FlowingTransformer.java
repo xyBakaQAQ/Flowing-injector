@@ -9,28 +9,30 @@ import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.tree.ClassNode;
 
-import com.xybakaqaq.flowing.asm.PatchController;
 import com.xybakaqaq.flowing.asm.PatchEngine;
+import com.xybakaqaq.flowing.asm.PatchRegistry;
 import com.xybakaqaq.flowing.asm.RuntimePatchEngine;
 import com.xybakaqaq.flowing.utils.system.FileLogger;
 
 /**
  * Applies the ASM patch framework through java.lang.instrument: patch classes
- * declared in {@link PatchEngine#PATCH_CLASSES} are woven into their target
+ * declared in {@link PatchRegistry#ENTRIES} are woven into their target
  * classes whenever they load or are retransformed.
  *
  * <p>Toggle state comes from system properties ({@code flowing.patch.<class>}),
  * which are loader-agnostic: the modules (agent class loader) write them via
- * PatchController and this transformer (system class loader) reads them.
+ * PatchController and this transformer share them with the patched game classes.
  */
 public class FlowingTransformer implements ClassFileTransformer {
     private final Map<String, PatchEngine.PatchDef> patches = new HashMap<>();
 
     public FlowingTransformer() {
         ClassLoader loader = FlowingTransformer.class.getClassLoader();
-        for (String patchClass : PatchEngine.PATCH_CLASSES) {
-            PatchEngine.PatchDef patch = PatchEngine.parse(PatchEngine.readClass(loader, patchClass));
-            patches.put(patch.targetClassName().replace('.', '/'), patch);
+        for (PatchRegistry.Entry entry : PatchRegistry.ENTRIES) {
+            PatchEngine.PatchDef patch = PatchEngine.parse(PatchEngine.readClass(loader, entry.patchClassName()));
+            if (patches.putIfAbsent(patch.targetClassName().replace('.', '/'), patch) != null) {
+                throw new IllegalStateException("Duplicate patch target: " + patch.targetClassName());
+            }
         }
     }
 
@@ -44,10 +46,9 @@ public class FlowingTransformer implements ClassFileTransformer {
         if (patch == null) {
             return null;
         }
-        // PatchController writes the gate with the @Patch (dotted) class name;
-        // the transformer gets slash-separated names, so normalize before lookup.
-        String gate = PatchController.PROPERTY_PREFIX + className.replace('/', '.');
-        if (System.getProperty(gate) == null) {
+        String target = patch.targetClassName();
+        if (!PatchRegistry.isActive() || !PatchRegistry.isEnabled(target)) {
+            PatchRegistry.record(target, "removed");
             return null; // currently disabled (original bytes)
         }
         try {
@@ -56,12 +57,15 @@ public class FlowingTransformer implements ClassFileTransformer {
             // Only method bodies may change after loading. Client callbacks
             // travel through JDK Function so vanilla never links client types.
             if (RuntimePatchEngine.apply(node, patch) == 0) {
-                return null;
+                throw new IllegalStateException("No hooks applied to " + target);
             }
             ClassWriter writer = PatchEngine.newClassWriter(loader);
             node.accept(writer);
-            return writer.toByteArray();
+            byte[] transformed = writer.toByteArray();
+            PatchRegistry.record(target, "applied");
+            return transformed;
         } catch (Throwable t) {
+            PatchRegistry.recordFailure(target, t);
             FileLogger.INSTANCE.error("transform failed for {}", className, t);
             return null;
         }

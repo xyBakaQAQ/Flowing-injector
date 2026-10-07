@@ -1,4 +1,4 @@
-package com.xybakaqaq.flowing.render.gui.chat;
+package com.xybakaqaq.flowing.render.hud;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -8,10 +8,11 @@ import net.minecraft.client.GuiMessage;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.ChatComponent;
+import net.minecraft.client.gui.screens.ChatScreen;
 
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
-import com.xybakaqaq.flowing.utils.render.DragState;
+import com.xybakaqaq.flowing.render.ui.Draggable;
 
 /**
  * The replacement for the vanilla chat message list (the {@code Chat} module): the wrapped lines
@@ -19,7 +20,7 @@ import com.xybakaqaq.flowing.utils.render.DragState;
  * the vanilla time-based fade while unfocused, and a translucent backdrop per row. Draggable while
  * the chat screen is open, like the other HUD widgets.
  */
-public final class ChatWidget {
+public final class Chat {
 
     private static final int ROW_H = 10;
     private static final int PAD = 4;
@@ -27,22 +28,23 @@ public final class ChatWidget {
     private static final int MAX_ROWS = 12;
     private static final int FADE_TICKS = 200;
 
-    private static final DragState drag = new DragState("Chat");
+    private static final Draggable drag = Draggable.bottomLeft("Chat", 0, 40);
     private static Field trimmedMessagesField;
     private static Field chatScrollbarPosField;
 
-    private ChatWidget() {
+    private Chat() {
     }
 
-    public static void render(GuiGraphics g, boolean chatOpen) {
+    public static void render(GuiGraphics g) {
         Module module = ModuleManager.getInstance().getModule("Chat");
         if (module == null || !module.isEnabled()) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null) {
+        if (mc.player == null || mc.level == null || mc.options.hideGui) {
             return;
         }
+        boolean chatOpen = mc.screen instanceof ChatScreen;
         ChatComponent chat = mc.gui.getChat();
         List<GuiMessage.Line> lines = trimmedMessages(chat);
         if (lines.isEmpty()) {
@@ -75,7 +77,7 @@ public final class ChatWidget {
         int panelW = Math.min(MAX_PANEL_W, maxW) + PAD * 2;
         int panelH = rows.size() * ROW_H;
 
-        drag.update(chatOpen, panelW, panelH, g.guiWidth(), g.guiHeight(), 0, g.guiHeight() - panelH - 40);
+        drag.update(g, panelW, panelH);
         int panelX = drag.x();
         int panelY = drag.y();
 
@@ -87,11 +89,6 @@ public final class ChatWidget {
             g.drawString(mc.font, rows.get(i).content(), panelX + PAD, rowY + 1,
                     Math.round(alpha * 255) << 24 | 0xFFFFFF);
         }
-    }
-
-    /** Begins a drag if the left button presses inside the panel (uses the last drawn rect). */
-    public static boolean mouseClicked(double mx, double my, int button) {
-        return drag.mouseClicked(mx, my, button);
     }
 
     /** Vanilla's time-based fade: fully visible for 10 s, then a quadratic ease-out. */

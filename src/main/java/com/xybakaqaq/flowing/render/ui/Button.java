@@ -1,4 +1,4 @@
-package com.xybakaqaq.flowing.render.gui.ui;
+package com.xybakaqaq.flowing.render.ui;
 
 import java.util.function.IntConsumer;
 
@@ -35,9 +35,10 @@ public final class Button extends Component {
         float hv = hover.value();
         int baseAlpha = hoverColor >>> 24;
         if (hv > 0.01f && baseAlpha != 0) {
-            int alpha = Math.round(baseAlpha * hv);
-            g.fill(Math.round(x), Math.round(y), Math.round(x + w), Math.round(y + h),
-                    (alpha << 24) | (hoverColor & 0xFFFFFF));
+            int x0 = Math.round(x);
+            int y0 = Math.round(y);
+            UiShapes.roundedRect(g, x0, y0, Math.round(x + w) - x0, Math.round(y + h) - y0,
+                    Math.max(0, Math.round(radius)), UiShapes.alpha(hoverColor, hv));
         }
     }
 

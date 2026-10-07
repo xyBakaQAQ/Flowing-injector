@@ -7,7 +7,7 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.impl.render.ClickGUI;
-import com.xybakaqaq.flowing.render.gui.clickgui.ClickGuiScreen;
+import com.xybakaqaq.flowing.render.gui.ClickGuiScreen;
 
 public final class ClickGuiKeyHandler {
     private static int consumedKey = GLFW.GLFW_KEY_UNKNOWN;

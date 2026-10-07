@@ -216,13 +216,13 @@ abstract class BuildNativeTask extends DefaultTask {
         def objDir = new File(outputDir, 'obj')
         objDir.mkdirs()
 
-        // The agent dll: agent.cpp + jni_framework.cpp
+        // The native entry loads the Java agent; client initialization lives in Java.
         execOps.exec {
             workingDir projectDir
             commandLine 'cmd', '/c',
                     "call \"${vcvars}\" && cl /nologo /std:c++17 /EHsc /O2 /LD /guard:cf- /CETCOMPAT:NO" +
                     " /I\"${jdk}\\include\" /I\"${jdk}\\include\\win32\"" +
-                    " src\\main\\cpp\\agent.cpp src\\main\\cpp\\jni_framework.cpp" +
+                    " src\\main\\cpp\\agent.cpp" +
                     " /Fe\"${outputDir}\\flowing.dll\" /Fo${objDir}\\"
         }
         // The injector exe: pure WinAPI, no JNI headers needed
@@ -258,7 +258,7 @@ sourceSets {
 }
 
 // The agent jar carries the whole client (main classes + agent entry point);
-// flowing.dll loads it with the game's class loader as parent.
+// the Java agent manages the client loader with the game's class loader as parent.
 def agentJar = tasks.register('agentJar', Jar) {
     group = 'build'
     description = 'Builds build/native/flowing-agent.jar, the self-contained client loaded by flowing.dll'

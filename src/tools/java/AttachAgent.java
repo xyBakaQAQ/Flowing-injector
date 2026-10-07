@@ -16,7 +16,7 @@ public class AttachAgent {
         VirtualMachine vm = VirtualMachine.attach(args[0]);
         try {
             vm.loadAgent(args[1], args.length > 2 ? args[2] : "");
-            System.out.println("java agent loaded");
+            System.out.println("Flowing initialized");
         } finally {
             vm.detach();
         }

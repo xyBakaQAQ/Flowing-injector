@@ -1,47 +1,11 @@
 package com.xybakaqaq.flowing.patch;
 
-import java.util.function.Function;
 import com.xybakaqaq.flowing.asm.annotation.Inject;
 import com.xybakaqaq.flowing.asm.annotation.Patch;
-import net.minecraft.network.protocol.Packet;
-import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 
 /** Observe incoming state and guard world transitions on the game thread. */
 @Patch("net.minecraft.client.multiplayer.ClientPacketListener")
 public class ClientPacketListenerPatch {
-    public boolean observeMotion(ClientboundSetEntityMotionPacket packet) {
-        Object handler = System.getProperties().get(
-                "flowing.callback.net.minecraft.client.multiplayer.ClientPacketListener.observeMotion");
-        if (handler instanceof Function<?, ?>) {
-            @SuppressWarnings("unchecked")
-            Function<Object, Object> callback = (Function<Object, Object>) handler;
-            callback.apply(packet);
-        }
-        return false;
-    }
-
-    public boolean observeIncoming(Packet<?> packet) {
-        Object handler = System.getProperties().get(
-                "flowing.callback.net.minecraft.client.multiplayer.ClientPacketListener.observeIncoming");
-        if (handler instanceof Function<?, ?>) {
-            @SuppressWarnings("unchecked")
-            Function<Object, Object> callback = (Function<Object, Object>) handler;
-            callback.apply(packet);
-        }
-        return false;
-    }
-
-    public boolean beforeWorldChange() {
-        Object handler = System.getProperties().get(
-                "flowing.callback.net.minecraft.client.multiplayer.ClientPacketListener.beforeWorldChange");
-        if (handler instanceof Function<?, ?>) {
-            @SuppressWarnings("unchecked")
-            Function<Object, Object> callback = (Function<Object, Object>) handler;
-            callback.apply(this);
-        }
-        return false;
-    }
-
     @Inject(method = "handleLogin",
             desc = "(Lnet/minecraft/network/protocol/game/ClientboundLoginPacket;)V",
             callback = ".beforeWorldChange()Z", returnValue = "")

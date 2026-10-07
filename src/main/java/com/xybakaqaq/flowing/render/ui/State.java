@@ -1,4 +1,4 @@
-package com.xybakaqaq.flowing.render.gui.ui;
+package com.xybakaqaq.flowing.render.ui;
 
 import java.util.ArrayList;
 import java.util.List;

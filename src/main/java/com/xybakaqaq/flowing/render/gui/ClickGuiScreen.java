@@ -1,4 +1,4 @@
-package com.xybakaqaq.flowing.render.gui.clickgui;
+package com.xybakaqaq.flowing.render.gui;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -15,9 +15,9 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
 
-import com.xybakaqaq.flowing.render.gui.ui.Anim;
-import com.xybakaqaq.flowing.render.gui.ui.Text;
-import com.xybakaqaq.flowing.render.gui.ui.UiScreen;
+import com.xybakaqaq.flowing.render.ui.Anim;
+import com.xybakaqaq.flowing.render.ui.Text;
+import com.xybakaqaq.flowing.render.ui.UiScreen;
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
@@ -28,7 +28,7 @@ import com.xybakaqaq.flowing.modules.settings.NumberSetting;
 import com.xybakaqaq.flowing.modules.settings.Setting;
 
 /**
- * The ClickGUI, built on the {@link com.xybakaqaq.flowing.render.gui.ui} framework: one draggable,
+ * The ClickGUI, built on the {@link com.xybakaqaq.flowing.render.ui} framework: one draggable,
  * flexbox-laid-out panel per {@link Category}. Left-click a module to toggle it, right-click to
  * expand its settings and keybind row. Right-click a mode setting to choose from its full list.
  * Panel positions and expanded modules are remembered for the rest of the run.
@@ -51,7 +51,7 @@ public class ClickGuiScreen extends UiScreen {
     private static final Set<Module> EXPANDED = new HashSet<>();
 
     private final Map<Category, CategoryPanel> panels = new EnumMap<>(Category.class);
-    private final Map<Category, com.xybakaqaq.flowing.render.gui.ui.Component> headers = new EnumMap<>(Category.class);
+    private final Map<Category, com.xybakaqaq.flowing.render.ui.Component> headers = new EnumMap<>(Category.class);
 
     private Category dragCat;
     private double dragOffX;
@@ -72,13 +72,13 @@ public class ClickGuiScreen extends UiScreen {
     }
 
     @Override
-    protected com.xybakaqaq.flowing.render.gui.ui.Component build() {
+    protected com.xybakaqaq.flowing.render.ui.Component build() {
         modePanel = null;
         modeOptions.clear();
         panels.clear();
         headers.clear();
-        com.xybakaqaq.flowing.render.gui.ui.Component root =
-                new com.xybakaqaq.flowing.render.gui.ui.Component().free().size(width, height);
+        com.xybakaqaq.flowing.render.ui.Component root =
+                new com.xybakaqaq.flowing.render.ui.Component().free().size(width, height);
 
         int index = 0;
         for (Category category : Category.values()) {
@@ -96,7 +96,7 @@ public class ClickGuiScreen extends UiScreen {
             CategoryPanel panel = new CategoryPanel(category);
             panel.pos(pos[0], pos[1]);
 
-            com.xybakaqaq.flowing.render.gui.ui.Component header = new Text(category.name(), TEXT_COLOR)
+            com.xybakaqaq.flowing.render.ui.Component header = new Text(category.name(), TEXT_COLOR)
                     .height(HEADER_H)
                     .padding(6, 0, 0, 0);
             header.bg(HEADER_BG);
@@ -148,7 +148,7 @@ public class ClickGuiScreen extends UiScreen {
         return root;
     }
 
-    private com.xybakaqaq.flowing.render.gui.ui.Component rowFor(Setting<?> setting) {
+    private com.xybakaqaq.flowing.render.ui.Component rowFor(Setting<?> setting) {
         if (setting instanceof BooleanSetting booleanSetting) {
             return new BooleanRow(booleanSetting);
         }
@@ -192,10 +192,10 @@ public class ClickGuiScreen extends UiScreen {
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (button == 0) {
-            for (Map.Entry<Category, com.xybakaqaq.flowing.render.gui.ui.Component> entry : headers.entrySet()) {
+            for (Map.Entry<Category, com.xybakaqaq.flowing.render.ui.Component> entry : headers.entrySet()) {
                 if (entry.getValue().contains(mouseX, mouseY)) {
                     dragCat = entry.getKey();
-                    com.xybakaqaq.flowing.render.gui.ui.Component panel = panels.get(dragCat);
+                    com.xybakaqaq.flowing.render.ui.Component panel = panels.get(dragCat);
                     dragOffX = mouseX - panel.posX();
                     dragOffY = mouseY - panel.posY();
                     return true;
@@ -300,7 +300,7 @@ public class ClickGuiScreen extends UiScreen {
     }
 
     /** Settings and expanded choices share the same clipped, scrollable panel body. */
-    private final class CategoryPanel extends com.xybakaqaq.flowing.render.gui.ui.Component {
+    private final class CategoryPanel extends com.xybakaqaq.flowing.render.ui.Component {
         private final Category category;
         private final ScrollBody body = new ScrollBody();
         private float scroll;
@@ -366,7 +366,7 @@ public class ClickGuiScreen extends UiScreen {
                     && body.dispatchClick(mouseX, mouseY, button);
         }
 
-        private final class ScrollBody extends com.xybakaqaq.flowing.render.gui.ui.Component {
+        private final class ScrollBody extends com.xybakaqaq.flowing.render.ui.Component {
             ScrollBody() {
                 dir(Axis.COLUMN);
                 align(Align.STRETCH);
@@ -385,7 +385,7 @@ public class ClickGuiScreen extends UiScreen {
 
     // ---------- rows ----------
 
-    private abstract class Row extends com.xybakaqaq.flowing.render.gui.ui.Component {
+    private abstract class Row extends com.xybakaqaq.flowing.render.ui.Component {
         final Anim hover = new Anim(0);
 
         Row(float height) {

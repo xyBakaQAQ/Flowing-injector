@@ -6,7 +6,6 @@ import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
 import net.minecraft.util.Mth;
-import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
@@ -16,6 +15,7 @@ import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.npc.Villager;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -23,7 +23,6 @@ import net.minecraft.world.phys.Vec3;
 
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
-import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
@@ -41,12 +40,12 @@ import com.xybakaqaq.flowing.utils.rotations.MovementFix;
  */
 public class KillAura extends Module {
     private static final double ATTACK_REACH = 3.0; // vanilla
-    private static final ThreadLocal<Entity> KEEP_SPRINT_TARGET = new ThreadLocal<>();
 
     private final BooleanSetting players = addSetting(new BooleanSetting("Players", true));
     private final BooleanSetting mobs = addSetting(new BooleanSetting("Mobs", true));
     private final BooleanSetting animals = addSetting(new BooleanSetting("Animals", false));
     private final BooleanSetting invisible = addSetting(new BooleanSetting("Invisible", false));
+    private final BooleanSetting throughWalls = addSetting(new BooleanSetting("ThroughWalls", false));
     private final NumberSetting aimRange = addSetting(new NumberSetting("AimRange", 3.0, 1.0, 6.0, 0.1));
     private final ModeSetting delayMode = addSetting(new ModeSetting("DelayMode", "1.8", "1.8", "1.9"));
     private final NumberSetting minAps = addSetting(new NumberSetting("MinAPS", 9, 1, 20, 1));
@@ -73,7 +72,7 @@ public class KillAura extends Module {
 
     public KillAura() {
         super("KillAura", "Automatically attacks nearby entities", Category.COMBAT);
-        for (var setting : List.of(players, mobs, animals, invisible, aimRange, fov)) {
+        for (var setting : List.of(players, mobs, animals, invisible, throughWalls, aimRange, fov)) {
             setting.inGroup("Targets");
         }
         for (var setting : List.of(delayMode, minAps, maxAps, keepSprint, hurtTime)) {
@@ -207,7 +206,7 @@ public class KillAura extends Module {
     }
 
     private boolean attackEntity(Entity entity) {
-        if (mc.player == null || mc.gameMode == null) {
+        if (mc.player == null || mc.level == null || mc.gameMode == null || !isValidAttack(entity)) {
             return false;
         }
         Rotation rotation = attackRotation();
@@ -218,19 +217,17 @@ public class KillAura extends Module {
         attackTimes++;
         float cameraYaw = mc.player.getYRot();
         Float movementYaw = RotationManager.getMovementYaw();
-        Entity previousAttack = KEEP_SPRINT_TARGET.get();
-        KEEP_SPRINT_TARGET.set(entity);
+        boolean preserveSprint = keepSprint.isEnabled() && mc.player.isSprinting();
         try {
             // Attack runs before LocalPlayer.tick's rotation swap. LB also corrects
             // attack knockback/sweep yaw when movement correction is enabled.
             if (movementYaw != null) mc.player.setYRot(movementYaw);
-            // The game mode still synchronizes the held slot, runs our attack observers,
-            // sends the attack and resets cooldown. KeepSprint only skips its
-            // local Player.attack prediction, as LiquidBounce does.
+            // Keep vanilla attack prediction, including its horizontal slowdown.
+            // Only restore the sprint state; retaining the pre-attack velocity
+            // would disagree with the movement the server simulates.
             mc.gameMode.attack(mc.player, entity);
+            if (preserveSprint && !SuperKnockback.shouldPreventSprint()) mc.player.setSprinting(true);
         } finally {
-            if (previousAttack == null) KEEP_SPRINT_TARGET.remove();
-            else KEEP_SPRINT_TARGET.set(previousAttack);
             if (movementYaw != null) mc.player.setYRot(cameraYaw);
         }
         mc.player.swing(InteractionHand.MAIN_HAND);
@@ -240,21 +237,6 @@ public class KillAura extends Module {
         }
         if (delayMode.is("1.9")) {
             sprintCounter = (int) mc.player.getCurrentItemAttackStrengthDelay();
-        }
-        return true;
-    }
-
-    /** Only bypass local attack prediction for the attack currently issued by KillAura. */
-    public static boolean skipLocalAttack(Player player, Entity entity) {
-        Entity attackTarget = KEEP_SPRINT_TARGET.get();
-        if (player != mc.player || attackTarget == null || attackTarget != entity) return false;
-        KillAura module = ModuleManager.getInstance().getModule(KillAura.class);
-        if (module == null || !module.isEnabled() || !module.keepSprint.isEnabled()
-                || SuperKnockback.shouldPreventSprint()) return false;
-        if (entity instanceof LivingEntity && Criticals.wouldDoCriticalHit()) {
-            player.level().playSound(null, player.getX(), player.getY(), player.getZ(),
-                    SoundEvents.PLAYER_ATTACK_CRIT, player.getSoundSource(), 1.0F, 1.0F);
-            player.crit(entity);
         }
         return true;
     }
@@ -317,6 +299,12 @@ public class KillAura extends Module {
         if (reachDistance(entity) > aimRange.getValue()) {
             return false;
         }
+        if (!throughWalls.isEnabled()) {
+            Vec3 eyes = mc.player.getEyePosition();
+            if (!hasClearLine(eyes, closestPoint(eyes, entity.getBoundingBox()))) {
+                return false;
+            }
+        }
         return Math.abs(angleDiffToCamera(entity)) <= fov.getValue().floatValue() / 2.0f;
     }
 
@@ -341,12 +329,20 @@ public class KillAura extends Module {
         return new Rotation(eyes, closestPoint(eyes, entity.getBoundingBox()));
     }
 
-    /** @return whether a ray from the eyes along {@code rotation} intersects the hitbox in range. */
+    /** @return whether the attack ray reaches the hitbox within the configured visibility rules. */
     private boolean rotationHits(Entity entity, Rotation rotation) {
         Vec3 eyes = mc.player.getEyePosition();
         Vec3 direction = directionFrom(rotation);
         Vec3 end = eyes.add(direction.scale(ATTACK_REACH + 0.1));
-        return entity.getBoundingBox().clip(eyes, end).isPresent();
+        var hit = entity.getBoundingBox().clip(eyes, end);
+        return hit.isPresent() && (throughWalls.isEnabled() || hasClearLine(eyes, hit.get()));
+    }
+
+    private boolean hasClearLine(Vec3 eyes, Vec3 hit) {
+        HitResult obstruction = mc.level.clip(new ClipContext(
+                eyes, hit, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mc.player));
+        return obstruction.getType() == HitResult.Type.MISS
+                || obstruction.getLocation().distanceToSqr(eyes) >= hit.distanceToSqr(eyes) - 1.0E-7;
     }
 
     /** Vanilla Entity.getViewVector math. */

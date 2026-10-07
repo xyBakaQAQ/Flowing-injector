@@ -110,9 +110,7 @@ public final class RuntimePatchEngine {
             }
             if (!found) throw new IllegalStateException("Missing runtime hook: " + hook.method() + hook.desc());
         }
-        // These hooks have no client helpers or synthetic fields to copy.
-        return patched + PatchEngine.apply(target, new PatchEngine.PatchDef(patch.targetClassName(),
-                patch.patchClassName(), ordinary, List.of(), List.of()));
+        return patched + PatchEngine.apply(target, new PatchEngine.PatchDef(patch.targetClassName(), ordinary));
     }
 
     /** Observe receiver and arguments without changing the target's return or control flow. */

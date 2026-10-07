@@ -1,4 +1,4 @@
-package com.xybakaqaq.flowing.render.gui.ui;
+package com.xybakaqaq.flowing.render.ui;
 
 /**
  * An animated {@code float} that eases toward a target each frame (frame-rate independent

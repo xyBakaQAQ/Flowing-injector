@@ -41,9 +41,11 @@ import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
 import net.neoforged.neoforge.event.entity.player.AttackEntityEvent;
 import net.neoforged.neoforge.event.entity.living.LivingEvent;
 
-import com.xybakaqaq.flowing.render.gui.chat.ChatWidget;
-import com.xybakaqaq.flowing.render.gui.keystrokes.KeystrokesWidget;
-import com.xybakaqaq.flowing.render.gui.targethud.TargetHudWidget;
+import com.xybakaqaq.flowing.render.hud.Chat;
+import com.xybakaqaq.flowing.render.hud.Keystrokes;
+import com.xybakaqaq.flowing.render.hud.Notification;
+import com.xybakaqaq.flowing.render.hud.TargetHUD;
+import com.xybakaqaq.flowing.render.ui.Draggable;
 import com.xybakaqaq.flowing.config.ConfigManager;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
@@ -93,6 +95,7 @@ public class ClientEvents {
         InvMove.flushPausedActions();
         handleBinds();
         RotationManager.tick(); // advance + emit silent rotations after module ticks
+        Draggable.onTick();
         ConfigManager.onTick(); // debounced config flush
     }
 
@@ -103,7 +106,6 @@ public class ClientEvents {
         SilentHotbar.tick();
         Velocity.tickLag();
         ModuleManager.getInstance().onPreTick();
-        RotationManager.prepareMovementInput();
     }
 
     // Polls module keybinds instead of registering KeyMappings: keybinding
@@ -141,7 +143,7 @@ public class ClientEvents {
         Criticals.afterJump(event.getEntity());
     }
 
-    // Route chat-screen clicks to the draggable HUD widgets
+    // Route each chat-screen click to the topmost visible draggable component.
     @SubscribeEvent
     public void onMousePress(ScreenEvent.MouseButtonPressed.Pre event) {
         // InvMove Safe mode: container clicks are blocked while moving
@@ -149,16 +151,15 @@ public class ClientEvents {
             event.setCanceled(true);
             return;
         }
-        if (event.getScreen() instanceof ChatScreen) {
-            TargetHudWidget.mouseClicked(event.getMouseX(), event.getMouseY(), event.getButton());
-            ChatWidget.mouseClicked(event.getMouseX(), event.getMouseY(), event.getButton());
-            KeystrokesWidget.mouseClicked(event.getMouseX(), event.getMouseY(), event.getButton());
+        if (event.getScreen() instanceof ChatScreen
+                && Draggable.mouseClicked(event.getMouseX(), event.getMouseY(), event.getButton())) {
+            event.setCanceled(true);
         }
     }
 
     @SubscribeEvent
     public void onMouseRelease(ScreenEvent.MouseButtonReleased.Pre event) {
-        if (InvMove.shouldBlockHandledClicks()) {
+        if (Draggable.mouseReleased(event.getButton()) || InvMove.shouldBlockHandledClicks()) {
             event.setCanceled(true);
         }
     }
@@ -215,18 +216,20 @@ public class ClientEvents {
 
     @SubscribeEvent
     public void onRenderGui(RenderGuiEvent.Post event) {
-        Minecraft mc = Minecraft.getInstance();
-        boolean chatOpen = mc.screen instanceof ChatScreen;
-
-        Module hud = ModuleManager.getInstance().getModule(HUD.class);
-        if (hud != null && hud.isEnabled()) {
-            ((HUD) hud).render(event.getGuiGraphics());
+        var graphics = event.getGuiGraphics();
+        Draggable.beginFrame(graphics);
+        try {
+            HUD hud = ModuleManager.getInstance().getModule(HUD.class);
+            if (hud != null) hud.render(graphics);
+            Notification.render(graphics);
+            TargetHUD.render(graphics);
+            Chat.render(graphics);
+            Keystrokes.render(graphics);
+            Crosshair.render(graphics);
+            RenderUtils.renderEsp(graphics);
+        } finally {
+            Draggable.endFrame();
         }
-        TargetHudWidget.render(event.getGuiGraphics(), chatOpen);
-        ChatWidget.render(event.getGuiGraphics(), chatOpen);
-        KeystrokesWidget.render(event.getGuiGraphics(), chatOpen);
-        Crosshair.render(event.getGuiGraphics());
-        RenderUtils.renderEsp(event.getGuiGraphics());
     }
 
     // Hide the vanilla crosshair layer while the Crosshair module is enabled

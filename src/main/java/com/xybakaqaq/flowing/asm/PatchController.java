@@ -1,73 +1,203 @@
 package com.xybakaqaq.flowing.asm;
 
 import java.lang.instrument.Instrumentation;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
-import com.xybakaqaq.flowing.Flowing;
 import com.xybakaqaq.flowing.agent.PatchAgent;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 
-/**
- * Keeps ASM patches in sync with their backing module's enabled state. Toggle
- * state travels through system properties (loader-agnostic: modules write
- * here, FlowingTransformer reads there); flipping a patch retransforms its
- * target class via java.lang.instrument, so the transformer re-weaves it
- * (enabled) or restores the original bytes (disabled).
- *
- * <p>Modules never call this directly: {@code Module.setEnabled()} does it
- * for any module that declares {@code getPatchClass()}.
- */
+/** Stages module gates, installs the final patch set once, then handles dynamic toggles. */
 public final class PatchController {
-    public static final String PROPERTY_PREFIX = "flowing.patch.";
+    private static final Map<String, PatchEngine.PatchDef> PATCHES = new LinkedHashMap<>();
+    private static final Map<String, Class<?>> TOUCHED_TARGETS = new LinkedHashMap<>();
+    private static boolean installed;
+    private static boolean needsRestore;
 
-    /** Patch class name -> parsed patch. */
-    private static final Map<String, PatchEngine.PatchDef> PATCHES = new ConcurrentHashMap<>();
+    private PatchController() {}
 
-    private PatchController() {
+    /** Before installation this only records the requested state, including constructor defaults. */
+    public static synchronized void setPatchEnabled(String patchClassName, boolean enabled) {
+        PatchRegistry.Entry entry = PatchRegistry.entry(patchClassName);
+        if (entry.resident() && !enabled) {
+            throw new IllegalArgumentException("Resident patch cannot be toggled: " + patchClassName);
+        }
+        changeGates(Map.of(patchOf(patchClassName).targetClassName(), enabled));
     }
 
-    /** Applies or reverts the given patch. Called from Module.setEnabled(). */
-    public static void setPatchEnabled(String patchClassName, boolean enabled) {
-        PatchEngine.PatchDef patch = patchOf(patchClassName);
-        setGate(patch.targetClassName(), enabled);
-        retransform(patch.targetClassName());
-    }
-
-    /** Aligns every patch with its backing module's state. Called by AgentMain after module init. */
-    public static void syncAll() {
+    /** Align all module gates in one batch; loading configuration never retransforms before install. */
+    public static synchronized void syncAll() {
+        Map<String, Boolean> desired = new LinkedHashMap<>();
+        for (PatchRegistry.Entry entry : PatchRegistry.ENTRIES) {
+            if (!entry.resident()) desired.put(patchOf(entry.patchClassName()).targetClassName(), false);
+        }
         for (Module module : ModuleManager.getInstance().getModules()) {
-            if (module.getPatchClass() != null) {
-                setPatchEnabled(module.getPatchClass(), module.isEnabled());
+            String patchClassName = module.getPatchClass();
+            if (patchClassName == null) continue;
+            PatchRegistry.Entry entry = PatchRegistry.entry(patchClassName);
+            if (entry.resident()) {
+                throw new IllegalStateException("Module must not own a resident patch: " + patchClassName);
+            }
+            desired.put(patchOf(patchClassName).targetClassName(), module.isEnabled());
+        }
+        changeGates(desired);
+    }
+
+    /** Call on the game thread after callbacks and persisted module settings have been initialized. */
+    public static synchronized void install() {
+        if (installed) return;
+        if (needsRestore) throw new IllegalStateException("Previous patch installation needs shutdown before retry");
+        Instrumentation instrumentation = instrumentation();
+        if (!instrumentation.isRetransformClassesSupported()) {
+            throw new IllegalStateException("This JVM does not support class retransformation");
+        }
+
+        PatchRegistry.setActive(false);
+        syncAll();
+        for (PatchRegistry.Entry entry : PatchRegistry.ENTRIES) {
+            if (entry.resident()) PatchRegistry.setEnabled(patchOf(entry.patchClassName()).targetClassName(), true);
+        }
+
+        // Resolve the complete catalogue while inactive. First class loading must not also weave hooks.
+        Map<String, Class<?>> targets = resolveTargets();
+        List<Class<?>> enabledTargets = new ArrayList<>();
+        for (var entry : targets.entrySet()) {
+            if (PatchRegistry.isEnabled(entry.getKey())) {
+                requireModifiable(instrumentation, entry.getValue());
+                enabledTargets.add(entry.getValue());
+            } else {
+                PatchRegistry.record(entry.getKey(), "disabled");
             }
         }
+
+        needsRestore = true;
+        PatchRegistry.setActive(true);
+        retransform(instrumentation, enabledTargets);
+        installed = true;
     }
 
-    private static void setGate(String targetClassName, boolean enabled) {
-        if (enabled) {
-            System.setProperty(PROPERTY_PREFIX + targetClassName, "true");
-        } else {
-            System.clearProperty(PROPERTY_PREFIX + targetClassName);
+    /** Clear gates and restore original method bodies. A failed restoration can be retried. */
+    public static synchronized void shutdown() {
+        installed = false;
+        PatchRegistry.setActive(false);
+        for (PatchRegistry.Entry entry : PatchRegistry.ENTRIES) {
+            PatchRegistry.setEnabled(patchOf(entry.patchClassName()).targetClassName(), false);
+        }
+        if (!needsRestore) return;
+
+        Instrumentation instrumentation = instrumentation();
+        retransform(instrumentation, new ArrayList<>(TOUCHED_TARGETS.values()));
+        TOUCHED_TARGETS.clear();
+        needsRestore = false;
+    }
+
+    public static synchronized boolean isInstalled() { return installed; }
+
+    /** Includes missing classes and transformer failures from the game loader. */
+    public static synchronized Map<String, String> statuses() {
+        Map<String, String> states = new LinkedHashMap<>();
+        for (PatchRegistry.Entry entry : PatchRegistry.ENTRIES) {
+            String target = patchOf(entry.patchClassName()).targetClassName();
+            String error = PatchRegistry.error(target);
+            states.put(target, PatchRegistry.state(target) + (error.isEmpty() ? "" : ": " + error));
+        }
+        return Map.copyOf(states);
+    }
+
+    private static void changeGates(Map<String, Boolean> desired) {
+        Map<String, Boolean> previous = new LinkedHashMap<>();
+        for (var entry : desired.entrySet()) {
+            boolean current = PatchRegistry.isEnabled(entry.getKey());
+            if (current != entry.getValue()) previous.put(entry.getKey(), current);
+        }
+        if (previous.isEmpty()) return;
+        for (String target : previous.keySet()) PatchRegistry.setEnabled(target, desired.get(target));
+        if (!installed) return;
+
+        try {
+            retransform(instrumentation(), resolveChangedTargets(previous));
+        } catch (RuntimeException failure) {
+            for (var entry : previous.entrySet()) PatchRegistry.setEnabled(entry.getKey(), entry.getValue());
+            try {
+                retransform(instrumentation(), resolveChangedTargets(previous));
+            } catch (RuntimeException restoreFailure) {
+                failure.addSuppressed(restoreFailure);
+            }
+            throw failure;
         }
     }
 
-    private static void retransform(String targetClassName) {
-        Instrumentation inst = PatchAgent.getInstrumentation();
-        if (inst == null) {
-            return; // not attached as a java agent (plain mod run)
+    private static List<Class<?>> resolveChangedTargets(Map<String, Boolean> changed) {
+        List<Class<?>> targets = new ArrayList<>();
+        for (String target : changed.keySet()) targets.add(resolveTarget(target));
+        return targets;
+    }
+
+    private static Map<String, Class<?>> resolveTargets() {
+        Map<String, Class<?>> targets = new LinkedHashMap<>();
+        for (PatchRegistry.Entry entry : PatchRegistry.ENTRIES) {
+            String target = patchOf(entry.patchClassName()).targetClassName();
+            if (targets.putIfAbsent(target, resolveTarget(target)) != null) {
+                throw new IllegalStateException("Duplicate patch target: " + target);
+            }
         }
+        return targets;
+    }
+
+    private static Class<?> resolveTarget(String targetClassName) {
         try {
             Class<?> target = Class.forName(targetClassName, false, PatchController.class.getClassLoader());
-            if (inst.isModifiableClass(target)) {
-                inst.retransformClasses(target);
-            }
-        } catch (Throwable t) {
-            Flowing.LOGGER.error("retransform failed for {}", targetClassName, t);
+            if (!installed) PatchRegistry.record(targetClassName, "ready");
+            return target;
+        } catch (ClassNotFoundException | LinkageError failure) {
+            PatchRegistry.recordFailure(targetClassName, failure);
+            throw new IllegalStateException("Cannot load patch target: " + targetClassName, failure);
         }
+    }
+
+    private static void requireModifiable(Instrumentation instrumentation, Class<?> target) {
+        if (!instrumentation.isModifiableClass(target)) {
+            IllegalStateException failure = new IllegalStateException("Patch target is not modifiable: " + target.getName());
+            PatchRegistry.recordFailure(target.getName(), failure);
+            throw failure;
+        }
+    }
+
+    private static void retransform(Instrumentation instrumentation, List<Class<?>> targets) {
+        if (targets.isEmpty()) return;
+        for (Class<?> target : targets) {
+            requireModifiable(instrumentation, target);
+            if (PatchRegistry.isActive()) TOUCHED_TARGETS.put(target.getName(), target);
+            PatchRegistry.record(target.getName(), "pending");
+        }
+        try {
+            instrumentation.retransformClasses(targets.toArray(Class<?>[]::new));
+        } catch (Exception | LinkageError failure) {
+            for (Class<?> target : targets) PatchRegistry.recordFailure(target.getName(), failure);
+            throw new IllegalStateException("Could not retransform patch targets", failure);
+        }
+
+        List<String> failures = new ArrayList<>();
+        for (Class<?> target : targets) {
+            String name = target.getName();
+            String expected = PatchRegistry.isActive() && PatchRegistry.isEnabled(name) ? "applied" : "removed";
+            String state = PatchRegistry.state(name);
+            if (!expected.equals(state)) failures.add(name + "=" + state + " " + PatchRegistry.error(name));
+        }
+        if (!failures.isEmpty()) throw new IllegalStateException("Patch transformer did not finish: " + String.join("; ", failures));
+    }
+
+    private static Instrumentation instrumentation() {
+        Instrumentation instrumentation = PatchAgent.getInstrumentation();
+        if (instrumentation == null) throw new IllegalStateException("Flowing Java agent is not attached");
+        return instrumentation;
     }
 
     private static PatchEngine.PatchDef patchOf(String patchClassName) {
+        PatchRegistry.entry(patchClassName);
         return PATCHES.computeIfAbsent(patchClassName, name -> PatchEngine
                 .parse(PatchEngine.readClass(PatchController.class.getClassLoader(), name)));
     }

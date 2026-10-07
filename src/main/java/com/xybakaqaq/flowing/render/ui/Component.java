@@ -1,4 +1,4 @@
-package com.xybakaqaq.flowing.render.gui.ui;
+package com.xybakaqaq.flowing.render.ui;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -38,7 +38,7 @@ public class Component {
     protected float marginL, marginT, marginR, marginB;
     protected float gap;
     protected int bg;
-    protected float radius; // kept for API parity; GuiGraphics draws plain rects
+    protected float radius;
     protected int borderColor;
     protected float borderWidth;
 
@@ -314,19 +314,20 @@ public class Component {
     }
 
     protected void drawSelf(GuiGraphics g) {
+        int x0 = Math.round(x);
+        int y0 = Math.round(y);
+        int width = Math.round(x + w) - x0;
+        int height = Math.round(y + h) - y0;
+        int r = Math.max(0, Math.round(radius));
         if ((bg >>> 24) != 0) {
-            g.fill(Math.round(x), Math.round(y), Math.round(x + w), Math.round(y + h), bg);
+            UiShapes.roundedRect(g, x0, y0, width, height, r, bg);
         }
         if (borderWidth > 0 && (borderColor >>> 24) != 0) {
-            int bw = Math.max(1, Math.round(borderWidth));
-            int x0 = Math.round(x);
-            int y0 = Math.round(y);
-            int x1 = Math.round(x + w);
-            int y1 = Math.round(y + h);
-            g.fill(x0, y0, x1, y0 + bw, borderColor);
-            g.fill(x0, y1 - bw, x1, y1, borderColor);
-            g.fill(x0, y0, x0 + bw, y1, borderColor);
-            g.fill(x1 - bw, y0, x1, y1, borderColor);
+            int bw = Math.min(Math.max(1, Math.round(borderWidth)), Math.min(width, height) / 2);
+            for (int inset = 0; inset < bw; inset++) {
+                UiShapes.roundedOutline(g, x0 + inset, y0 + inset, width - inset * 2, height - inset * 2,
+                        Math.max(0, r - inset), borderColor);
+            }
         }
     }
 

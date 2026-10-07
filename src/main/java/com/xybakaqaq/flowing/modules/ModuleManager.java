@@ -35,7 +35,6 @@ import com.xybakaqaq.flowing.modules.impl.render.ESP;
 import com.xybakaqaq.flowing.modules.impl.render.FullBright;
 import com.xybakaqaq.flowing.modules.impl.render.HUD;
 import com.xybakaqaq.flowing.modules.impl.render.Keystrokes;
-import com.xybakaqaq.flowing.modules.impl.render.TargetHUD;
 
 public class ModuleManager {
     private static final ModuleManager INSTANCE = new ModuleManager();
@@ -54,7 +53,6 @@ public class ModuleManager {
         register(new FullBright());
         register(new HUD());
         register(new ClickGUI());
-        register(new TargetHUD());
         register(new Chat());
         register(new BlockHighlight());
         register(new Crosshair());

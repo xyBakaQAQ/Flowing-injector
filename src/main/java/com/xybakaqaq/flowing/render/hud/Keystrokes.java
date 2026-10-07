@@ -1,7 +1,6 @@
-package com.xybakaqaq.flowing.render.gui.keystrokes;
+package com.xybakaqaq.flowing.render.hud;
 
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 
@@ -10,17 +9,15 @@ import org.lwjgl.glfw.GLFW;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 
-import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
-import com.xybakaqaq.flowing.modules.impl.render.Keystrokes;
-import com.xybakaqaq.flowing.utils.render.DragState;
+import com.xybakaqaq.flowing.render.ui.Draggable;
 
 /**
  * On-screen key display (the {@code Keystrokes} module): movement keys and mouse buttons that light
  * up while pressed, with optional Space / Shift rows and a CPS counter on the mouse buttons.
  * Draggable while the chat screen is open.
  */
-public final class KeystrokesWidget {
+public final class Keystrokes {
 
     private static final int KEY = 20;
     private static final int PAD = 2;
@@ -28,22 +25,22 @@ public final class KeystrokesWidget {
     private static final int BG = 0x9014141A;
     private static final int BG_PRESSED = 0xCC2E2E3A;
 
-    private static final DragState drag = new DragState("Keystrokes");
+    private static final Draggable drag = Draggable.bottomLeft("Keystrokes", 10, 10);
     private static final List<Long> leftClicks = new ArrayList<>();
     private static final List<Long> rightClicks = new ArrayList<>();
     private static boolean leftWasDown;
     private static boolean rightWasDown;
 
-    private KeystrokesWidget() {
+    private Keystrokes() {
     }
 
-    public static void render(GuiGraphics g, boolean chatOpen) {
-        Module module = ModuleManager.getInstance().getModule(Keystrokes.class);
-        if (!(module instanceof Keystrokes keystrokes) || !module.isEnabled()) {
+    public static void render(GuiGraphics g) {
+        var keystrokes = ModuleManager.getInstance().getModule(com.xybakaqaq.flowing.modules.impl.render.Keystrokes.class);
+        if (keystrokes == null || !keystrokes.isEnabled()) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null) {
+        if (mc.player == null || mc.level == null || mc.options.hideGui) {
             return;
         }
 
@@ -74,7 +71,7 @@ public final class KeystrokesWidget {
 
         int panelW = (KEY + PAD) * 3 + PAD;
         int panelH = row + PAD;
-        drag.update(chatOpen, panelW, panelH, g.guiWidth(), g.guiHeight(), 10, g.guiHeight() - panelH - 10);
+        drag.update(g, panelW, panelH);
         int x = drag.x();
         int y = drag.y();
 
@@ -87,16 +84,12 @@ public final class KeystrokesWidget {
         }
     }
 
-    /** Begins a drag if the left button presses inside the panel. */
-    public static boolean mouseClicked(double mx, double my, int button) {
-        return drag.mouseClicked(mx, my, button);
-    }
-
     private static boolean mouseDown(int button) {
         return GLFW.glfwGetMouseButton(Minecraft.getInstance().getWindow().getWindow(), button) == GLFW.GLFW_PRESS;
     }
 
-    private static String cpsLabel(Keystrokes module, String name, List<Long> clicks, boolean down, boolean wasDown) {
+    private static String cpsLabel(com.xybakaqaq.flowing.modules.impl.render.Keystrokes module,
+                                   String name, List<Long> clicks, boolean down, boolean wasDown) {
         if (!module.showCps()) {
             return name;
         }

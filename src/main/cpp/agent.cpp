@@ -8,7 +8,7 @@
 //     clients that kill foreign threads attaching to the JVM.
 //   manual map (injector "manual"): DllMain gets the dll path via `reserved`,
 //     bootstrap thread briefly attaches over JNI, loads the JDK's
-//     instrument.dll -> Agent_OnAttach, then starts the client (AgentMain).
+//     instrument.dll -> Agent_OnAttach, which starts the Java agent.
 //   LoadLibrary (injector "loadlib"): DllMain's `reserved` is NULL — the
 //     bootstrap thread never touches JNI and instead spawns the official
 //     HotSpot attach (java -cp AttachAgent.jar AttachAgent <ownPid>
@@ -28,10 +28,9 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <string>
 #include <vector>
-
-#include "jni_framework.hpp"
 
 namespace {
 constexpr const char* kLogTag = "[flowing-agent] ";
@@ -45,6 +44,8 @@ char g_agentDllPath[MAX_PATH] = "";
 bool g_borrowMode = false;
 
 JavaVM* g_vm = nullptr;
+// A failed attempt returns to idle, allowing a later explicit attach to retry.
+LONG g_initializeState = 0; // 0 = idle, 1 = initializing, 2 = initialized
 
 void log(const char* fmt, ...) {
     char buffer[1024];
@@ -80,6 +81,11 @@ std::string agentJarPath() {
 // Agent_OnAttach, which makes the JVM load flowing-agent.jar as a real java
 // agent (java.lang.instrument) — the same mechanism as -javaagent.
 int loadJavaAgent(JavaVM* vm, const std::string& jarPath) {
+    DWORD attributes = GetFileAttributesA(jarPath.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        log("flowing-agent.jar not found (%s)", jarPath.c_str());
+        return -1;
+    }
     HMODULE javaDll = GetModuleHandleA("java.dll");
     if (javaDll == nullptr) {
         log("java.dll not loaded in this process");
@@ -119,40 +125,40 @@ int loadJavaAgent(JavaVM* vm, const std::string& jarPath) {
     return rc;
 }
 
-// All Java-side initialization, executed on an attached thread.
-void initialize(JNIEnv* jni) {
-    using namespace flowing::jni;
+// PatchAgent owns client class loading and waits for the game-thread bootstrap.
+// The native entry only loads that agent; it must not start a second client loader.
+bool initialize() {
+    LONG previous = InterlockedCompareExchange(&g_initializeState, 1, 0);
+    if (previous == 2) {
+        log("Flowing is already initialized");
+        return true;
+    }
+    if (previous == 1) {
+        log("Flowing initialization is already in progress");
+        return false;
+    }
+    bool initialized = false;
     try {
-        Env env(jni);
         log("step: initializing");
-
-        // 1) turn flowing-agent.jar into a real java agent (instrumentation,
-        //    transformer installed by PatchAgent.agentmain)
-        std::string jarPath = agentJarPath();
-        loadJavaAgent(g_vm, jarPath);
-
-        // 2) start the client: load AgentMain through a URLClassLoader
-        //    parented on the game class loader, then call onAttach()
-        log("step: findGameClassLoader");
-        jobject gameClassLoader = env.findGameClassLoader();
-        log("step: game class loader ok");
-        log("loading agent jar: %s", jarPath.c_str());
-        jobject agentClassLoader = env.createJarClassLoader(gameClassLoader, jarPath.c_str());
-        log("step: jar class loader created");
-        jclass agentMain = env.loadClass(agentClassLoader, "com.xybakaqaq.flowing.agent.AgentMain");
-        if (agentMain == nullptr) {
-            throw JniError("com.xybakaqaq.flowing.agent.AgentMain not found in " + jarPath);
+        if (g_vm == nullptr) {
+            log("error: no JavaVM available for initialization");
+        } else {
+            int result = loadJavaAgent(g_vm, agentJarPath());
+            initialized = result == JNI_OK;
+            if (initialized) {
+                log("Flowing initialized successfully");
+            } else {
+                log("error: Java agent initialization failed (%d)", result);
+            }
         }
-        log("step: AgentMain loaded");
-        jmethodID onAttach = env.staticMethod(agentMain, "onAttach", "(Ljava/lang/String;)V");
-        env.callStaticVoid(agentMain, onAttach, env.toJavaString(""));
-        log("AgentMain.onAttach() called successfully");
-    } catch (const JniError& e) {
+    } catch (const std::exception& e) {
         log("error: %s", e.what());
     } catch (...) {
         // A C++ exception escaping across a JNI call boundary kills the JVM.
         log("error: unknown native exception");
     }
+    InterlockedExchange(&g_initializeState, initialized ? 2 : 0);
+    return initialized;
 }
 
 // Finds the JavaVM of the process this dll was injected into, via jvm.dll.
@@ -284,8 +290,8 @@ void borrowedEntry(JNIEnv* env, const char* via) {
         // the original after the bytes are restored, or they'd recurse.
         InterlockedExchange(&g_borrowState, 2);
         log("step: borrowed Java thread %lu via %s", GetCurrentThreadId(), via);
-        initialize(env);
-        log("step: borrowed bootstrap finished");
+        bool initialized = initialize();
+        log("step: borrowed bootstrap %s", initialized ? "finished" : "failed");
         return;
     }
     while (g_borrowState == 1) {
@@ -399,10 +405,10 @@ DWORD WINAPI bootstrap(LPVOID) {
         return 1;
     }
     log("step: thread attached");
-    initialize(env);
+    bool initialized = initialize();
     vm->DetachCurrentThread();
-    log("step: detached, java agent takes over");
-    return 0;
+    log("step: detached, initialization %s", initialized ? "completed" : "failed");
+    return initialized ? 0 : 1;
 }
 } // namespace
 
@@ -443,8 +449,7 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM* vm, char* options, void
         log("Agent_OnAttach: no JNIEnv");
         return JNI_ERR;
     }
-    initialize(env);
-    return JNI_OK;
+    return initialize() ? JNI_OK : JNI_ERR;
 }
 
 extern "C" JNIEXPORT void JNICALL Agent_OnUnload(JavaVM* vm) {

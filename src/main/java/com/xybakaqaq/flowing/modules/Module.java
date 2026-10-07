@@ -11,7 +11,7 @@ import net.minecraft.client.Minecraft;
 import com.xybakaqaq.flowing.asm.PatchController;
 import com.xybakaqaq.flowing.config.ConfigManager;
 import com.xybakaqaq.flowing.modules.settings.Setting;
-import com.xybakaqaq.flowing.render.gui.notifications.NotificationOverlay;
+import com.xybakaqaq.flowing.render.hud.Notification;
 
 public abstract class Module {
     protected static final Minecraft mc = Minecraft.getInstance();
@@ -87,17 +87,26 @@ public abstract class Module {
         if (this.enabled == enabled) {
             return;
         }
+        boolean previous = this.enabled;
         this.enabled = enabled;
-        if (enabled) {
-            onEnable();
-        } else {
-            onDisable();
-        }
-        if (getPatchClass() != null) {
-            PatchController.setPatchEnabled(getPatchClass(), enabled);
+        try {
+            if (enabled) onEnable();
+            else onDisable();
+            if (getPatchClass() != null) {
+                PatchController.setPatchEnabled(getPatchClass(), enabled);
+            }
+        } catch (RuntimeException | Error failure) {
+            this.enabled = previous;
+            try {
+                if (previous) onEnable();
+                else onDisable();
+            } catch (RuntimeException | Error restoreFailure) {
+                failure.addSuppressed(restoreFailure);
+            }
+            throw failure;
         }
         ConfigManager.requestSave();
-        NotificationOverlay.moduleChanged(this, enabled);
+        Notification.moduleChanged(this, enabled);
     }
 
     public void toggle() {
