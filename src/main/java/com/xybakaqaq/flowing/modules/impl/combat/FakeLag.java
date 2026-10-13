@@ -105,6 +105,8 @@ public final class FakeLag extends Module {
 
     public FakeLag() {
         super("FakeLag", "Delays outgoing packets while keeping a safer server position", Category.COMBAT);
+        rangeMin.linkMaximum(rangeMax);
+        delayMin.linkMaximum(delayMax);
         rangeMin.inGroup("Range").visibleWhen(() -> mode.is("Dynamic"));
         rangeMax.inGroup("Range").visibleWhen(() -> mode.is("Dynamic"));
         delayMin.inGroup("Timing");

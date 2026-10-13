@@ -1,16 +1,25 @@
 package com.xybakaqaq.flowing.config;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -19,6 +28,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import net.minecraft.client.Minecraft;
+import org.lwjgl.glfw.GLFW;
 
 import com.xybakaqaq.flowing.Flowing;
 import com.xybakaqaq.flowing.modules.Module;
@@ -31,7 +41,7 @@ import com.xybakaqaq.flowing.utils.system.ClientFiles;
 
 /**
  * Persists client state to {@code %APPDATA%/Flowing/config.json}: module
- * enabled states, keybinds and setting values, plus the draggable HUD
+ * enabled states, keybinds and setting values, client appearance, plus the draggable HUD
  * components' positions (stored as screen anchors and GUI-pixel offsets).
  * Legacy fraction positions remain readable and are converted by each draggable
  * once its layout is available.
@@ -39,6 +49,8 @@ import com.xybakaqaq.flowing.utils.system.ClientFiles;
  * <p>Writes are debounced: callers mark the config dirty via
  * {@link #requestSave()} and {@link #onTick()} flushes at most once a second;
  * a shutdown hook flushes the latest snapshot captured on the game thread.
+ * Named profiles in {@code configs/} are explicit snapshots; {@code default.txt}
+ * selects the profile loaded at the next bootstrap before falling back to config.json.
  */
 public final class ConfigManager {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -51,6 +63,11 @@ public final class ConfigManager {
     // Shutdown must not traverse mutable game state from its own thread.
     private static String lastSnapshot;
     private static Thread shutdownHook;
+    private static String defaultProfile;
+    private static String loadedProfile;
+
+    public record ProfileResult(boolean success, String message) {
+    }
 
     // Loaded component positions waiting for their Draggable to register
     // (widget classes load lazily, possibly after the config is read).
@@ -61,6 +78,139 @@ public final class ConfigManager {
 
     public static boolean isLoading() {
         return loading;
+    }
+
+    /** Named snapshots are only written by the explicit profile actions. */
+    public static synchronized List<String> listProfiles() {
+        List<String> names = new ArrayList<>();
+        try {
+            Path directory = profileDirectory(false);
+            if (!Files.exists(directory)) return List.of();
+            try (Stream<Path> files = Files.list(directory)) {
+                for (Path file : files.toList()) {
+                    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) continue;
+                    String filename = file.getFileName().toString();
+                    if (!filename.toLowerCase(Locale.ROOT).endsWith(".json")) continue;
+                    String name = filename.substring(0, filename.length() - 5);
+                    try {
+                        if (canonicalName(name).equals(name)) names.add(name);
+                    } catch (IllegalArgumentException ignored) {
+                        // Files that cannot safely be selected are not profile entries.
+                    }
+                }
+            }
+            names.sort(String.CASE_INSENSITIVE_ORDER.thenComparing(Comparator.naturalOrder()));
+            return List.copyOf(names);
+        } catch (Exception failure) {
+            Flowing.LOGGER.warn("Failed to list flowing profiles", failure);
+            return List.of();
+        }
+    }
+
+    public static synchronized String getDefaultProfile() {
+        return defaultProfile;
+    }
+
+    public static synchronized String getLoadedProfile() {
+        return loadedProfile;
+    }
+
+    public static synchronized ProfileResult createProfile(String name) {
+        return storeProfile(name, false);
+    }
+
+    public static synchronized ProfileResult saveProfile(String name) {
+        return storeProfile(name, true);
+    }
+
+    private static ProfileResult storeProfile(String name, boolean replace) {
+        ProfileResult unavailable = profileActionUnavailable();
+        if (unavailable != null) return unavailable;
+        try {
+            String canonical = canonicalName(name);
+            Path file = profileFile(canonical, true);
+            if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+                if (!replace) return new ProfileResult(false, "A profile named " + canonical + " already exists.");
+                canonical = existingProfileName(file);
+                // A corrupt snapshot must remain available for recovery.
+                validateProfile(readConfig(file.toFile()));
+            } else if (replace) {
+                return new ProfileResult(false, "Profile " + canonical + " does not exist. Create it first.");
+            }
+            writeAtomic(file, GSON.toJson(snapshot()), replace);
+            return new ProfileResult(true, (replace ? "Saved " : "Created ") + canonical + ".");
+        } catch (Exception failure) {
+            return profileFailure(replace ? "Could not save profile" : "Could not create profile", failure);
+        }
+    }
+
+    public static synchronized ProfileResult loadProfile(String name) {
+        ProfileResult unavailable = profileActionUnavailable();
+        if (unavailable != null) return unavailable;
+        JsonObject previous = null;
+        boolean wasDirty = dirty;
+        try {
+            String canonical = canonicalName(name);
+            Path file = profileFile(canonical, false);
+            canonical = existingProfileName(file);
+            JsonObject root = readConfig(file.toFile());
+            validateProfile(root);
+            previous = snapshot();
+            loading = true;
+            applyConfig(root, true);
+            if (!captureSnapshot()) throw new IllegalStateException("Could not capture the loaded state");
+            if (savingAllowed) dirty = true;
+            loadedProfile = canonical;
+            return new ProfileResult(true, "Loaded " + canonical + ".");
+        } catch (Exception | LinkageError failure) {
+            if (previous != null) {
+                try {
+                    applyConfig(previous, true);
+                    dirty = wasDirty;
+                    captureSnapshot();
+                } catch (Exception | LinkageError restoreFailure) {
+                    failure.addSuppressed(restoreFailure);
+                    // Preserve the previous game-thread snapshot if rollback is incomplete.
+                    savingAllowed = false;
+                    return profileFailure("Profile load failed and the previous state could not be fully restored", failure);
+                }
+            }
+            return profileFailure("Could not load profile", failure);
+        } finally {
+            loading = false;
+        }
+    }
+
+    public static synchronized ProfileResult setDefaultProfile(String name) {
+        ProfileResult unavailable = profileActionUnavailable();
+        if (unavailable != null) return unavailable;
+        try {
+            Path file = profileFile(canonicalName(name), false);
+            String canonical = existingProfileName(file);
+            validateProfile(readConfig(file.toFile()));
+            writeAtomic(ClientFiles.defaultProfile(), canonical + "\n", true);
+            defaultProfile = canonical;
+            return new ProfileResult(true, "Startup profile set to " + canonical + ".");
+        } catch (Exception failure) {
+            return profileFailure("Could not set startup profile", failure);
+        }
+    }
+
+    private static ProfileResult profileActionUnavailable() {
+        if (!Minecraft.getInstance().isSameThread()) {
+            return new ProfileResult(false, "Profile actions must run on the game thread.");
+        }
+        if (!initialized || loading) {
+            return new ProfileResult(false, "Configuration is not ready.");
+        }
+        return null;
+    }
+
+    private static ProfileResult profileFailure(String action, Throwable failure) {
+        Flowing.LOGGER.warn(action, failure);
+        String detail = failure.getMessage();
+        if (detail == null || detail.isBlank()) detail = failure.getClass().getSimpleName();
+        return new ProfileResult(false, action + ": " + detail);
     }
 
     /** Applies a stored position when its draggable component registers. */
@@ -123,6 +273,8 @@ public final class ConfigManager {
         dirty = false;
         lastSnapshot = null;
         lastSave = 0L;
+        defaultProfile = null;
+        loadedProfile = null;
         pendingComponents.clear();
         Thread hook = shutdownHook;
         shutdownHook = null;
@@ -169,43 +321,27 @@ public final class ConfigManager {
         }
         File unifiedFile = configFile();
         savingAllowed = true;
+        loadedProfile = null;
+        defaultProfile = null;
         loading = true;
         try {
+            if (loadDefaultProfile()) {
+                // A usable startup profile does not authorize replacing a corrupt autosave.
+                if (unifiedFile.exists()) {
+                    try {
+                        readConfig(unifiedFile);
+                    } catch (Exception failure) {
+                        savingAllowed = false;
+                        Flowing.LOGGER.warn("Startup profile loaded, but config.json is unreadable; autosaving is disabled",
+                                failure);
+                    }
+                }
+                if (savingAllowed) dirty = true;
+                return;
+            }
             JsonObject root = unifiedFile.exists() ? readConfig(unifiedFile) : readLegacyConfig();
             if (root == null) return;
-            pendingComponents.clear();
-
-            JsonObject modules = objectValue(root.get("modules"));
-            if (modules != null) {
-                for (Module module : ModuleManager.getInstance().getModules()) {
-                    JsonObject moduleObject = objectValue(modules.get(module.getName()));
-                    if (moduleObject != null) {
-                        try {
-                            applyModule(module, moduleObject);
-                        } catch (Exception e) {
-                            Flowing.LOGGER.warn("Failed to apply config for module {}", module.getName(), e);
-                        }
-                    }
-                }
-            }
-
-            JsonObject components = objectValue(root.get("components"));
-            if (components != null) {
-                for (Map.Entry<String, JsonElement> entry : components.entrySet()) {
-                    if (entry.getValue() instanceof JsonObject object) {
-                        try {
-                            validateComponentPosition(object);
-                            pendingComponents.put(entry.getKey(), object.deepCopy());
-                        } catch (Exception e) {
-                            Flowing.LOGGER.warn("Skipping invalid config position for {}", entry.getKey(), e);
-                        }
-                    }
-                }
-                // Widgets that already registered before the load get their position now
-                for (Map.Entry<String, Draggable> entry : Draggable.all().entrySet()) {
-                    onComponentRegistered(entry.getKey(), entry.getValue());
-                }
-            }
+            applyConfig(root, false);
         } catch (Exception e) {
             // Keep an existing unreadable file intact instead of replacing it with defaults.
             savingAllowed = false;
@@ -215,6 +351,77 @@ public final class ConfigManager {
             loading = false;
             if (initialized && savingAllowed) {
                 captureSnapshot();
+            }
+        }
+    }
+
+    private static boolean loadDefaultProfile() throws Exception {
+        Path selector = ClientFiles.defaultProfile();
+        if (!Files.exists(selector, LinkOption.NOFOLLOW_LINKS)) return false;
+        JsonObject previous = null;
+        try {
+            if (!Files.isRegularFile(selector, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("The startup selector is not a regular file");
+            }
+            String name = canonicalName(Files.readString(selector, StandardCharsets.UTF_8));
+            Path file = profileFile(name, false);
+            name = existingProfileName(file);
+            JsonObject root = readConfig(file.toFile());
+            validateProfile(root);
+            previous = snapshot();
+            applyConfig(root, true);
+            defaultProfile = name;
+            loadedProfile = name;
+            Flowing.LOGGER.info("Loaded startup profile {}", name);
+            return true;
+        } catch (Exception | LinkageError failure) {
+            Flowing.LOGGER.warn("Could not load the startup profile; falling back to config.json", failure);
+            if (previous != null) applyConfig(previous, true);
+            return false;
+        }
+    }
+
+    private static void applyConfig(JsonObject root, boolean strict) {
+        pendingComponents.clear();
+        JsonObject client = clientValues(root);
+        for (Setting<?> setting : ClientSettings.getInstance().getSettings()) {
+            JsonElement value = client.get(setting.getName());
+            if (value == null) continue;
+            try {
+                applySetting(setting, value);
+            } catch (RuntimeException failure) {
+                if (strict) throw new IllegalArgumentException("Invalid client setting " + setting.getName(), failure);
+                Flowing.LOGGER.warn("Skipping invalid client setting {}", setting.getName(), failure);
+            }
+        }
+        JsonObject modules = objectValue(root.get("modules"));
+        if (modules != null) {
+            for (Module module : ModuleManager.getInstance().getModules()) {
+                JsonObject moduleObject = objectValue(modules.get(module.getName()));
+                if (moduleObject == null) continue;
+                try {
+                    applyModule(module, moduleObject, strict);
+                } catch (RuntimeException failure) {
+                    if (strict) throw failure;
+                    Flowing.LOGGER.warn("Failed to apply config for module {}", module.getName(), failure);
+                }
+            }
+        }
+        JsonObject components = objectValue(root.get("components"));
+        if (components != null) {
+            for (Map.Entry<String, JsonElement> entry : components.entrySet()) {
+                if (!(entry.getValue() instanceof JsonObject object)) continue;
+                try {
+                    validateComponentPosition(object);
+                    pendingComponents.put(entry.getKey(), object.deepCopy());
+                } catch (RuntimeException failure) {
+                    if (strict) throw failure;
+                    Flowing.LOGGER.warn("Skipping invalid config position for {}", entry.getKey(), failure);
+                }
+            }
+            // Previously registered widgets change immediately; lazy widgets read the pending map.
+            for (Map.Entry<String, Draggable> entry : Draggable.all().entrySet()) {
+                onComponentRegistered(entry.getKey(), entry.getValue());
             }
         }
     }
@@ -255,23 +462,42 @@ public final class ConfigManager {
     }
 
     private static boolean writeSnapshot(String snapshot) {
-        Path temporaryFile = null;
         try {
-            Path file = configFile().toPath();
-            Files.createDirectories(file.getParent());
-            temporaryFile = Files.createTempFile(file.getParent(), "config-", ".tmp");
-            try (Writer writer = Files.newBufferedWriter(temporaryFile)) {
-                writer.write(snapshot);
-            }
-            try {
-                Files.move(temporaryFile, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(temporaryFile, file, StandardCopyOption.REPLACE_EXISTING);
-            }
+            writeAtomic(configFile().toPath(), snapshot, true);
             return true;
         } catch (Exception e) {
             Flowing.LOGGER.warn("Failed to save flowing config", e);
             return false;
+        }
+    }
+
+    private static void writeAtomic(Path file, String contents, boolean replace) throws IOException {
+        Path temporaryFile = null;
+        try {
+            Files.createDirectories(file.getParent());
+            if (Files.isSymbolicLink(file)) throw new IOException("Refusing to overwrite a symbolic link");
+            if (!replace && Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+                throw new FileAlreadyExistsException(file.getFileName().toString());
+            }
+            temporaryFile = Files.createTempFile(file.getParent(), "flowing-", ".tmp");
+            try (Writer writer = Files.newBufferedWriter(temporaryFile, StandardCharsets.UTF_8)) {
+                writer.write(contents);
+            }
+            if (!replace) {
+                // Publish a complete file atomically only if its name is still unused.
+                // ATOMIC_MOVE can replace an existing destination even without REPLACE_EXISTING.
+                try {
+                    Files.createLink(file, temporaryFile);
+                } catch (UnsupportedOperationException failure) {
+                    throw new IOException("The filesystem does not support atomic profile creation", failure);
+                }
+                return;
+            }
+            try {
+                Files.move(temporaryFile, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException failure) {
+                Files.move(temporaryFile, file, StandardCopyOption.REPLACE_EXISTING);
+            }
         } finally {
             if (temporaryFile != null) {
                 try {
@@ -285,23 +511,14 @@ public final class ConfigManager {
 
     private static JsonObject snapshot() {
         JsonObject root = new JsonObject();
+        root.add("client", settingValues(ClientSettings.getInstance().getSettings()));
         JsonObject modules = new JsonObject();
         for (Module module : ModuleManager.getInstance().getModules()) {
             JsonObject moduleObject = new JsonObject();
-            moduleObject.addProperty("enabled", module.isEnabled());
+            moduleObject.addProperty("enabled", module.isPersistentlyEnabled());
             moduleObject.addProperty("key", module.getKey());
-            JsonObject settings = new JsonObject();
-            for (Setting<?> setting : module.getSettings()) {
-                Object value = setting.getValue();
-                if (value instanceof Boolean b) {
-                    settings.addProperty(setting.getName(), b);
-                } else if (value instanceof Number n) {
-                    settings.addProperty(setting.getName(), n);
-                } else if (value != null) {
-                    settings.addProperty(setting.getName(), value.toString());
-                }
-            }
-            moduleObject.add("settings", settings);
+            moduleObject.addProperty("bindMode", module.getBindMode().name());
+            moduleObject.add("settings", settingValues(module.getSettings()));
             modules.add(module.getName(), moduleObject);
         }
         root.add("modules", modules);
@@ -319,22 +536,72 @@ public final class ConfigManager {
         return root;
     }
 
-    private static void applyModule(Module module, JsonObject object) {
+    private static JsonObject settingValues(List<Setting<?>> values) {
+        JsonObject settings = new JsonObject();
+        for (Setting<?> setting : values) {
+            Object value = setting.getValue();
+            if (value instanceof Boolean b) settings.addProperty(setting.getName(), b);
+            else if (value instanceof Number n) settings.addProperty(setting.getName(), n);
+            else if (value != null) settings.addProperty(setting.getName(), value.toString());
+        }
+        return settings;
+    }
+
+    /** Read pre-Settings profiles without discarding their HUD appearance preferences. */
+    private static JsonObject clientValues(JsonObject root) {
+        JsonObject saved = objectValue(root.get("client"));
+        JsonObject client = saved == null ? new JsonObject() : saved.deepCopy();
+        JsonObject modules = objectValue(root.get("modules"));
+        JsonObject hud = modules == null ? null : objectValue(modules.get("HUD"));
+        JsonObject legacy = hud == null ? null : objectValue(hud.get("settings"));
+        if (legacy != null) {
+            for (String name : List.of("Background", "BlurStrength")) {
+                if (!client.has(name) && legacy.has(name)) client.add(name, legacy.get(name).deepCopy());
+            }
+        }
+        return client;
+    }
+
+    private static void applyModule(Module module, JsonObject object, boolean strict) {
+        module.onBindReleased();
+        if (object.has("bindMode")) {
+            try {
+                module.setBindMode(bindModeValue(object.get("bindMode")));
+            } catch (Exception e) {
+                if (strict) throw new IllegalArgumentException("Invalid bind mode for " + module.getName(), e);
+                Flowing.LOGGER.warn("Skipping invalid config bind mode for {}", module.getName(), e);
+            }
+        } else {
+            // Profiles created before binding modes retain the module's original key behavior.
+            module.setBindMode(module.getDefaultBindMode());
+        }
         if (object.has("key")) {
             try {
-                module.setKey(integerValue(object.get("key")));
+                module.setKey(keyValue(object.get("key")));
             } catch (Exception e) {
+                if (strict) throw new IllegalArgumentException("Invalid key for " + module.getName(), e);
                 Flowing.LOGGER.warn("Skipping invalid config key for {}", module.getName(), e);
             }
         }
         JsonObject settings = objectValue(object.get("settings"));
         if (settings != null) {
+            var appliedRanges = new HashSet<NumberSetting>();
             for (Setting<?> setting : module.getSettings()) {
+                if (appliedRanges.contains(setting)) continue;
                 JsonElement value = settings.get(setting.getName());
                 if (value != null) {
                     try {
-                        applySetting(setting, value);
+                        if (setting instanceof NumberSetting number && number.getMaximumSetting() != null
+                                && settings.has(number.getMaximumSetting().getName())) {
+                            NumberSetting maximum = number.getMaximumSetting();
+                            number.setRange(finiteNumber(value), finiteNumber(settings.get(maximum.getName())));
+                            appliedRanges.add(maximum);
+                        } else {
+                            applySetting(setting, value);
+                        }
                     } catch (Exception e) {
+                        if (strict) throw new IllegalArgumentException("Could not apply " + module.getName()
+                                + "." + setting.getName() + ": " + e.getMessage(), e);
                         Flowing.LOGGER.warn("Skipping invalid config setting {}.{}",
                                 module.getName(), setting.getName(), e);
                     }
@@ -373,7 +640,7 @@ public final class ConfigManager {
     }
 
     private static double finiteNumber(JsonElement value) {
-        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
             throw new IllegalArgumentException("Expected a number");
         }
         double number = value.getAsDouble();
@@ -384,17 +651,32 @@ public final class ConfigManager {
     }
 
     private static int integerValue(JsonElement value) {
-        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
             throw new IllegalArgumentException("Expected an integer");
         }
         return value.getAsBigDecimal().intValueExact();
     }
 
     private static boolean booleanValue(JsonElement value) {
-        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean()) {
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean()) {
             throw new IllegalArgumentException("Expected a boolean");
         }
         return value.getAsBoolean();
+    }
+
+    private static int keyValue(JsonElement value) {
+        int key = integerValue(value);
+        if (key != GLFW.GLFW_KEY_UNKNOWN && (key < GLFW.GLFW_KEY_SPACE || key > GLFW.GLFW_KEY_LAST)) {
+            throw new IllegalArgumentException("Invalid key code");
+        }
+        return key;
+    }
+
+    private static Module.BindMode bindModeValue(JsonElement value) {
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+            throw new IllegalArgumentException("Expected a bind mode string");
+        }
+        return Module.BindMode.valueOf(value.getAsString().toUpperCase(Locale.ROOT));
     }
 
     private static boolean isAnchoredPosition(JsonObject object) {
@@ -433,6 +715,138 @@ public final class ConfigManager {
         components.add(name, object);
     }
 
+    /** Validate every known value before a named profile can alter live state or be replaced. */
+    private static void validateProfile(JsonObject root) {
+        JsonObject client = clientValues(root);
+        for (Setting<?> setting : ClientSettings.getInstance().getSettings()) {
+            JsonElement value = client.get(setting.getName());
+            if (value == null) continue;
+            try {
+                validateSetting(setting, value);
+            } catch (RuntimeException failure) {
+                throw new IllegalArgumentException("Invalid client setting " + setting.getName()
+                        + ": " + failure.getMessage(), failure);
+            }
+        }
+        JsonObject modules = objectValue(root.get("modules"));
+        if (modules != null) {
+            for (Module module : ModuleManager.getInstance().getModules()) {
+                JsonObject values = objectValue(modules.get(module.getName()));
+                if (values == null) continue;
+                if (values.has("enabled")) booleanValue(values.get("enabled"));
+                if (values.has("key")) keyValue(values.get("key"));
+                if (values.has("bindMode")) bindModeValue(values.get("bindMode"));
+                JsonObject settings = objectValue(values.get("settings"));
+                if (settings == null) continue;
+                for (Setting<?> setting : module.getSettings()) {
+                    JsonElement value = settings.get(setting.getName());
+                    if (value == null) continue;
+                    try {
+                        validateSetting(setting, value);
+                    } catch (RuntimeException failure) {
+                        throw new IllegalArgumentException("Invalid setting " + module.getName() + "."
+                                + setting.getName() + ": " + failure.getMessage(), failure);
+                    }
+                }
+            }
+        }
+        JsonObject components = objectValue(root.get("components"));
+        if (components != null) {
+            for (Map.Entry<String, JsonElement> entry : components.entrySet()) {
+                if (!(entry.getValue() instanceof JsonObject position)) {
+                    throw new IllegalArgumentException("Expected a position object for " + entry.getKey());
+                }
+                try {
+                    validateComponentPosition(position);
+                } catch (RuntimeException failure) {
+                    throw new IllegalArgumentException("Invalid position for " + entry.getKey() + ": "
+                            + failure.getMessage(), failure);
+                }
+            }
+        }
+    }
+
+    private static void validateSetting(Setting<?> setting, JsonElement value) {
+        Object current = setting.getValue();
+        if (setting instanceof NumberSetting && current instanceof Double) {
+            finiteNumber(value);
+        } else if (current instanceof Boolean) {
+            booleanValue(value);
+        } else if (current instanceof Integer) {
+            integerValue(value);
+        } else if (current instanceof String) {
+            if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+                throw new IllegalArgumentException("Expected a string");
+            }
+            if (setting instanceof ModeSetting mode && !mode.getModes().contains(value.getAsString())) {
+                throw new IllegalArgumentException("Unknown setting mode");
+            }
+        }
+    }
+
+    private static String canonicalName(String name) {
+        if (name == null) throw new IllegalArgumentException("Enter a profile name");
+        String canonical = name.strip();
+        while (canonical.toLowerCase(Locale.ROOT).endsWith(".json")) {
+            canonical = canonical.substring(0, canonical.length() - 5);
+        }
+        if (canonical.isBlank() || canonical.equals(".") || canonical.equals("..")) {
+            throw new IllegalArgumentException("Enter a profile name");
+        }
+        if (canonical.length() > 64) {
+            throw new IllegalArgumentException("Profile names may contain at most 64 characters");
+        }
+        if (canonical.endsWith(".") || canonical.endsWith(" ")) {
+            throw new IllegalArgumentException("Profile names cannot end with a dot or space");
+        }
+        for (int index = 0; index < canonical.length(); index++) {
+            char character = canonical.charAt(index);
+            if (Character.isISOControl(character) || "<>:\"/\\|?*".indexOf(character) >= 0) {
+                throw new IllegalArgumentException("Profile names cannot contain control characters or <>:\"/\\|?*");
+            }
+        }
+        String base = canonical.split("\\.", 2)[0].stripTrailing().toUpperCase(Locale.ROOT);
+        if (base.matches("CON|PRN|AUX|NUL|CONIN\\$|CONOUT\\$|COM[1-9¹²³]|LPT[1-9¹²³]")) {
+            throw new IllegalArgumentException("This name is reserved by Windows");
+        }
+        return canonical;
+    }
+
+    private static Path profileDirectory(boolean create) throws IOException {
+        Path directory = ClientFiles.profiles().toAbsolutePath().normalize();
+        if (create) Files.createDirectories(directory);
+        if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) return directory;
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
+                || !directory.toRealPath().getParent().equals(ClientFiles.directory().toRealPath())) {
+            throw new IOException("The configs directory must be inside the Flowing directory");
+        }
+        return directory;
+    }
+
+    private static Path profileFile(String name, boolean createDirectory) throws IOException {
+        Path directory = profileDirectory(createDirectory);
+        Path file = directory.resolve(name + ".json").normalize();
+        if (!file.getParent().equals(directory) || Files.isSymbolicLink(file)) {
+            throw new IOException("The profile must be a regular file inside the configs directory");
+        }
+        return file;
+    }
+
+    private static String existingProfileName(Path file) throws IOException {
+        if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Profile " + file.getFileName() + " does not exist");
+        }
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("The profile is not a regular file");
+        }
+        Path real = file.toRealPath();
+        if (!real.getParent().equals(file.getParent().toRealPath())) {
+            throw new IOException("The profile is outside the configs directory");
+        }
+        String filename = real.getFileName().toString();
+        return canonicalName(filename.substring(0, filename.length() - 5));
+    }
+
     private static File configFile() {
         return ClientFiles.config().toFile();
     }
@@ -440,10 +854,11 @@ public final class ConfigManager {
     private static JsonObject readConfig(File source) throws Exception {
         try (Reader reader = Files.newBufferedReader(source.toPath())) {
             JsonObject root = objectValue(JsonParser.parseReader(reader));
-            if (root == null || (!root.has("modules") && !root.has("components"))
+            if (root == null || (!root.has("client") && !root.has("modules") && !root.has("components"))
+                    || (root.has("client") && objectValue(root.get("client")) == null)
                     || (root.has("modules") && objectValue(root.get("modules")) == null)
                     || (root.has("components") && objectValue(root.get("components")) == null)) {
-                throw new IllegalArgumentException("Expected a config object with modules or components");
+                throw new IllegalArgumentException("Expected a config object with client settings, modules or components");
             }
             JsonObject modules = objectValue(root.get("modules"));
             if (modules != null) {

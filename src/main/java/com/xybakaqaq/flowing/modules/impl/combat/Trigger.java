@@ -31,6 +31,7 @@ public class Trigger extends Module {
 
     public Trigger() {
         super("Trigger", "Automatically attacks the entity you look at", Category.COMBAT);
+        minCps.linkMaximum(maxCps);
     }
 
     @Override

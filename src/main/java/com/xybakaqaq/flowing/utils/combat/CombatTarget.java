@@ -3,11 +3,14 @@ package com.xybakaqaq.flowing.utils.combat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.phys.EntityHitResult;
+
+import com.xybakaqaq.flowing.modules.ModuleManager;
+import com.xybakaqaq.flowing.modules.impl.combat.KillAura;
 
 /**
- * Shared combat-target resolver driven by <b>both</b> aiming and attacking: the entity under the
- * crosshair updates the target every frame, and {@link #onAttack} records a hit. The remembered
- * target is kept while valid for combat and within range. Used by the target HUD and AutoBlock.
+ * Combat target sources. The HUD and AutoBlock read the current KillAura selection or entity pick;
+ * remembered aiming/attack targets remain separate from that current selection.
  */
 public final class CombatTarget {
 
@@ -28,6 +31,31 @@ public final class CombatTarget {
         return resolve(maxBlocks) != null;
     }
 
+    /** Returns the remembered combat target without a distance limit. */
+    public static LivingEntity resolve() {
+        return resolve(Double.POSITIVE_INFINITY);
+    }
+
+    /** Returns a current HUD target without reading or updating the remembered combat target. */
+    public static LivingEntity resolveHud() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.level == null) {
+            return null;
+        }
+        KillAura aura = ModuleManager.getInstance().getModule(KillAura.class);
+        LivingEntity selected = aura == null ? null : aura.getCurrentTarget();
+        if (selected != null) {
+            return selected;
+        }
+        if (mc.hitResult instanceof EntityHitResult hit
+                && hit.getEntity() instanceof LivingEntity aimed
+                && aimed == mc.crosshairPickEntity && aimed.level() == mc.level
+                && mc.level.getEntity(aimed.getId()) == aimed && TargetUtils.isValid(aimed)) {
+            return aimed;
+        }
+        return null;
+    }
+
     /** @return the current combat target within {@code maxBlocks}, or {@code null}. */
     public static LivingEntity resolve(double maxBlocks) {
         Minecraft mc = Minecraft.getInstance();
@@ -41,10 +69,9 @@ public final class CombatTarget {
             return aimed;
         }
         if (lastTarget != null
-                && (!TargetUtils.isValid(lastTarget) || lastTarget.level() != mc.level
-                || lastTarget.distanceTo(mc.player) > maxBlocks)) {
+                && (!TargetUtils.isValid(lastTarget) || lastTarget.level() != mc.level)) {
             lastTarget = null;
         }
-        return lastTarget;
+        return lastTarget != null && lastTarget.distanceTo(mc.player) <= maxBlocks ? lastTarget : null;
     }
 }

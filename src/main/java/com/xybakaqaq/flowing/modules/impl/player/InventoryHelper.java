@@ -98,6 +98,7 @@ public class InventoryHelper extends Module {
 
     public InventoryHelper() {
         super("InventoryHelper", "Select equipment, organize inventory and collect useful loot", Category.PLAYER, GLFW.GLFW_KEY_J);
+        minDelay.linkMaximum(maxDelay);
         group("General", mode, checkTools);
         group("Actions", autoArmor, sortHotbar, cleanInventory, mergeStacks, minDelay, maxDelay, pauseWhileMoving);
         for (Setting<?> setting : new Setting<?>[]{autoArmor, sortHotbar, cleanInventory, mergeStacks,

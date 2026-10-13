@@ -314,20 +314,11 @@ public class Component {
     }
 
     protected void drawSelf(GuiGraphics g) {
-        int x0 = Math.round(x);
-        int y0 = Math.round(y);
-        int width = Math.round(x + w) - x0;
-        int height = Math.round(y + h) - y0;
-        int r = Math.max(0, Math.round(radius));
         if ((bg >>> 24) != 0) {
-            UiShapes.roundedRect(g, x0, y0, width, height, r, bg);
+            UiShapes.roundedRect(g, x, y, w, h, radius, bg);
         }
         if (borderWidth > 0 && (borderColor >>> 24) != 0) {
-            int bw = Math.min(Math.max(1, Math.round(borderWidth)), Math.min(width, height) / 2);
-            for (int inset = 0; inset < bw; inset++) {
-                UiShapes.roundedOutline(g, x0 + inset, y0 + inset, width - inset * 2, height - inset * 2,
-                        Math.max(0, r - inset), borderColor);
-            }
+            UiShapes.roundedOutline(g, x, y, w, h, radius, borderWidth, borderColor);
         }
     }
 

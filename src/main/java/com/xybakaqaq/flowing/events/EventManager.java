@@ -3,11 +3,16 @@ package com.xybakaqaq.flowing.events;
 import net.neoforged.neoforge.common.NeoForge;
 
 import com.xybakaqaq.flowing.modules.ModuleManager;
+import com.xybakaqaq.flowing.modules.impl.misc.Nickname;
 import com.xybakaqaq.flowing.modules.impl.render.ESP;
+import com.xybakaqaq.flowing.modules.impl.render.FreeLook;
 import com.xybakaqaq.flowing.network.PacketInterceptor;
 import com.xybakaqaq.flowing.utils.inventory.SilentHotbar;
+import com.xybakaqaq.flowing.utils.render.ChamsRenderer;
 import com.xybakaqaq.flowing.utils.rotations.RuntimeRotationHooks;
 import com.xybakaqaq.flowing.render.hud.Notification;
+import com.xybakaqaq.flowing.render.hud.Chat;
+import com.xybakaqaq.flowing.render.ui.UiFont;
 
 /**
  * Initializes the hot-injected client and registers its game event listeners.
@@ -16,15 +21,18 @@ import com.xybakaqaq.flowing.render.hud.Notification;
 public final class EventManager {
     private static boolean initialized;
     private static ClientEvents listener;
+    private static Nickname nickname;
 
     private EventManager() {
     }
 
     public static void initialize() {
         if (initialized) return;
-        ModuleManager.getInstance();
+        nickname = ModuleManager.getInstance().getModule(Nickname.class);
         RuntimeRotationHooks.install();
         ESP.installGlowHooks();
+        Chat.installHooks();
+        nickname.installHooks();
         SilentHotbar.install();
         PacketInterceptor.init();
         ClickGuiKeyHandler.install();
@@ -41,6 +49,11 @@ public final class EventManager {
     }
 
     public static void unregister() {
+        ChamsRenderer.close();
+        UiFont.close();
+        ModuleBindHandler.clear();
+        FreeLook.clearRuntime();
+        if (nickname != null) nickname.clearRuntime();
         Notification.stop();
         if (listener == null) return;
         NeoForge.EVENT_BUS.unregister(listener);

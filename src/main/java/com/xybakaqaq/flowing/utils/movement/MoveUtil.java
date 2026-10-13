@@ -76,11 +76,8 @@ public final class MoveUtil {
 
     /** @return whether InvMove should drive movement keys while this screen is open. */
     public static boolean shouldHandleScreen(Screen screen, boolean inventoryOnly) {
-        if (screen == null || screen instanceof ChatScreen) {
+        if (screen == null || screen instanceof ChatScreen || screen instanceof ClickGuiScreen) {
             return false;
-        }
-        if (screen instanceof ClickGuiScreen) {
-            return true;
         }
         if (!(screen instanceof AbstractContainerScreen<?>)) {
             return !inventoryOnly;

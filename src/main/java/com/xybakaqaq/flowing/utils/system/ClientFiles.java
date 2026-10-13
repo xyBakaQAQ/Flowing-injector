@@ -17,6 +17,14 @@ public final class ClientFiles {
         return DIRECTORY.resolve("config.json");
     }
 
+    public static Path profiles() {
+        return DIRECTORY.resolve("configs");
+    }
+
+    public static Path defaultProfile() {
+        return DIRECTORY.resolve("default.txt");
+    }
+
     public static Path log() {
         return DIRECTORY.resolve("flowing-agent.log");
     }

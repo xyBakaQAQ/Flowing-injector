@@ -68,10 +68,10 @@ public class KillAura extends Module {
     private int targetIndex;
     private int attackTimes;
     private float attacks;
-    private int sprintCounter;
 
     public KillAura() {
         super("KillAura", "Automatically attacks nearby entities", Category.COMBAT);
+        minAps.linkMaximum(maxAps);
         for (var setting : List.of(players, mobs, animals, invisible, throughWalls, aimRange, fov)) {
             setting.inGroup("Targets");
         }
@@ -115,7 +115,17 @@ public class KillAura extends Module {
         targetIndex = 0;
         attackTimes = 0;
         attacks = 0.0f;
-        sprintCounter = 0;
+    }
+
+    /** Returns the selected target while it still satisfies the current targeting settings. */
+    public LivingEntity getCurrentTarget() {
+        if (!isEnabled() || mc.player == null || mc.level == null || mc.gameMode == null
+                || mc.screen != null || mc.player.isHandsBusy()
+                || !(target instanceof LivingEntity living)
+                || living.level() != mc.level || mc.level.getEntity(living.getId()) != living) {
+            return null;
+        }
+        return isValidAttack(living) ? living : null;
     }
 
     @Override
@@ -173,9 +183,8 @@ public class KillAura extends Module {
                 doAttack();
                 attacks -= 1.0f;
             }
-        } else if (sprintCounter > 0) {
-            sprintCounter--;
-        } else if (mc.player.getAttackStrengthScale(0.0f) >= 0.9f) {
+        } else if (mc.player.getAttackStrengthScale(0.5f) > 0.9f) {
+            // Player.attack uses the same 0.5-tick sample for its strong-hit damage.
             doAttack();
         }
     }
@@ -209,6 +218,8 @@ public class KillAura extends Module {
         if (mc.player == null || mc.level == null || mc.gameMode == null || !isValidAttack(entity)) {
             return false;
         }
+        // MultiAttack's first hit resets the live cooldown before any subsequent target.
+        if (delayMode.is("1.9") && mc.player.getAttackStrengthScale(0.5f) <= 0.9f) return false;
         Rotation rotation = attackRotation();
         if (rotation == null || reachDistance(entity) > ATTACK_REACH || !rotationHits(entity, rotation)) {
             return false;
@@ -234,9 +245,6 @@ public class KillAura extends Module {
         if (moreParticles.isEnabled() && entity instanceof LivingEntity) {
             mc.player.magicCrit(entity);
             mc.player.crit(entity);
-        }
-        if (delayMode.is("1.9")) {
-            sprintCounter = (int) mc.player.getCurrentItemAttackStrengthDelay();
         }
         return true;
     }

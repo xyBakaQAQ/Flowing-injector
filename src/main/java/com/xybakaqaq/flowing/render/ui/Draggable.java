@@ -75,20 +75,26 @@ public final class Draggable {
     private int height;
 
     public Draggable(String name, int defaultX, int defaultY) {
-        this(name, defaultX, defaultY, false);
+        this(name, Anchor.START, Anchor.START, defaultX, defaultY);
     }
 
-    private Draggable(String name, int defaultX, int defaultY, boolean bottom) {
-        anchorY = bottom ? Anchor.END : Anchor.START;
+    private Draggable(String name, Anchor anchorX, Anchor anchorY, int defaultX, int defaultY) {
+        this.anchorX = anchorX;
+        this.anchorY = anchorY;
         positionX = defaultX;
-        positionY = bottom ? -defaultY : defaultY;
+        positionY = defaultY;
         REGISTRY.put(name, this);
         ConfigManager.onComponentRegistered(name, this);
     }
 
     /** Starts at the bottom-left corner with the given horizontal and vertical margins. */
     public static Draggable bottomLeft(String name, int marginX, int marginY) {
-        return new Draggable(name, marginX, marginY, true);
+        return new Draggable(name, Anchor.START, Anchor.END, marginX, -marginY);
+    }
+
+    /** Starts vertically centered against the right edge. */
+    public static Draggable rightCenter(String name, int marginX, int offsetY) {
+        return new Draggable(name, Anchor.END, Anchor.CENTER, -marginX, offsetY);
     }
 
     public static Map<String, Draggable> all() {

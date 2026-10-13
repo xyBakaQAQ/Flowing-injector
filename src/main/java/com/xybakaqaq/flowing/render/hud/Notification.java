@@ -8,6 +8,7 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.multiplayer.ClientLevel;
 
+import com.xybakaqaq.flowing.config.ClientSettings;
 import com.xybakaqaq.flowing.config.ConfigManager;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
@@ -20,11 +21,13 @@ public final class Notification {
     private static final long DURATION = 3_000_000_000L;
     private static final long FADE = 200_000_000L;
     private static final int MAX_CARDS = 4;
-    private static final int HEIGHT = 24;
+    private static final int HEIGHT = 30;
     private static final int MARGIN = 10;
-    private static final int PADDING = 8;
-    private static final int GAP = 4;
-    private static final int MAX_WIDTH = 224;
+    private static final int PADDING = 10;
+    private static final int GAP = 6;
+    private static final int STATUS_GAP = 10;
+    private static final int INDICATOR_SPACE = 9;
+    private static final int MAX_WIDTH = 240;
     private static final List<Notice> notices = new ArrayList<>();
     private static ClientLevel noticeLevel;
     private static boolean ready;
@@ -84,6 +87,7 @@ public final class Notification {
             return;
         }
         int bottom = g.guiHeight() - MARGIN;
+        Font font = ClientSettings.getInstance().font();
         float blurStrength = ModuleManager.getInstance().getModule(HUD.class).blurStrength();
         for (int i = notices.size() - 1; i >= 0 && bottom - HEIGHT >= MARGIN; i--) {
             Notice notice = notices.get(i);
@@ -95,11 +99,12 @@ public final class Notification {
             }
             String status = notice.enabled ? "Enabled" : "Disabled";
             int desiredWidth = Math.min(MAX_WIDTH,
-                    mc.font.width(notice.name) + mc.font.width(status) + PADDING * 2 + GAP);
+                    font.width(notice.name) + font.width(status)
+                            + PADDING * 2 + STATUS_GAP + INDICATOR_SPACE);
             int width = Math.min(desiredWidth, availableWidth);
             int left = g.guiWidth() - MARGIN - width;
             int top = bottom - HEIGHT;
-            draw(g, mc.font, notice, status, left, top, width, elapsed, opacity, blurStrength);
+            draw(g, font, notice, status, left, top, width, elapsed, opacity, blurStrength);
             bottom = top - GAP;
         }
     }
@@ -113,22 +118,25 @@ public final class Notification {
     private static void draw(GuiGraphics g, Font font, Notice notice, String status, int x, int y,
                              int width, long elapsed, float opacity, float blurStrength) {
         GlassPanel.draw(g, x, y, width, HEIGHT, opacity, blurStrength);
-        String shownStatus = trim(font, status, width - PADDING * 2);
+        int accent = notice.enabled ? 0xFFC1D9E9 : 0xFF82909D;
+        String shownStatus = trim(font, status, Math.max(0, width - PADDING * 2 - INDICATOR_SPACE));
         int statusX = x + width - PADDING - font.width(shownStatus);
-        int textX = x + PADDING;
-        int textY = y + (HEIGHT - font.lineHeight) / 2;
-        g.drawString(font, trim(font, notice.name, Math.max(0, statusX - GAP - textX)),
-                textX, textY, UiShapes.alpha(0xFFE0E0E0, opacity), false);
-        g.drawString(font, shownStatus, statusX, textY, UiShapes.alpha(0xFFA0A0A0, opacity), false);
+        int textX = x + PADDING + INDICATOR_SPACE;
+        int textY = y + (HEIGHT - font.lineHeight) / 2 - 2;
+        int dotY = textY + (font.lineHeight - 4) / 2;
+        UiShapes.roundedRect(g, x + PADDING, dotY, 4, 4, 2, UiShapes.alpha(accent, opacity));
+        g.drawString(font, trim(font, notice.name, Math.max(0, statusX - STATUS_GAP - textX)),
+                textX, textY, UiShapes.alpha(0xFFEAF0F6, opacity), false);
+        g.drawString(font, shownStatus, statusX, textY, UiShapes.alpha(0xFF9DADBC, opacity), false);
 
         int barX = x + PADDING;
-        int barY = y + HEIGHT - 4;
+        int barY = y + HEIGHT - 6;
         int barWidth = width - PADDING * 2;
         float remaining = Math.clamp(1f - (float) elapsed / DURATION, 0f, 1f);
-        g.fill(barX, barY, barX + barWidth, barY + 1, UiShapes.alpha(0xFF393939, opacity));
-        int filledWidth = Math.round(barWidth * remaining);
+        UiShapes.roundedRect(g, barX, barY, barWidth, 2, 1, UiShapes.alpha(0x1CD5E2EE, opacity));
+        float filledWidth = barWidth * remaining;
         if (filledWidth > 0) {
-            g.fill(barX, barY, barX + filledWidth, barY + 1, UiShapes.alpha(0xFFA0A0A0, opacity));
+            UiShapes.roundedRect(g, barX, barY, filledWidth, 2, 1, UiShapes.alpha(accent, opacity * 0.8f));
         }
     }
 

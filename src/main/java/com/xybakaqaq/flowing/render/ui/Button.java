@@ -35,10 +35,7 @@ public final class Button extends Component {
         float hv = hover.value();
         int baseAlpha = hoverColor >>> 24;
         if (hv > 0.01f && baseAlpha != 0) {
-            int x0 = Math.round(x);
-            int y0 = Math.round(y);
-            UiShapes.roundedRect(g, x0, y0, Math.round(x + w) - x0, Math.round(y + h) - y0,
-                    Math.max(0, Math.round(radius)), UiShapes.alpha(hoverColor, hv));
+            UiShapes.roundedRect(g, x, y, w, h, radius, UiShapes.alpha(hoverColor, hv));
         }
     }
 

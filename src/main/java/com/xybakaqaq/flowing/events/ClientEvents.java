@@ -1,12 +1,7 @@
 package com.xybakaqaq.flowing.events;
 
-import java.util.HashSet;
 import java.util.Locale;
-import java.util.Set;
 
-import org.lwjgl.glfw.GLFW;
-
-import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 
@@ -43,6 +38,9 @@ import net.neoforged.neoforge.event.entity.living.LivingEvent;
 
 import com.xybakaqaq.flowing.render.hud.Chat;
 import com.xybakaqaq.flowing.render.hud.Keystrokes;
+import com.xybakaqaq.flowing.render.hud.KeyList;
+import com.xybakaqaq.flowing.render.hud.ArmorHUD;
+import com.xybakaqaq.flowing.render.hud.Scoreboard;
 import com.xybakaqaq.flowing.render.hud.Notification;
 import com.xybakaqaq.flowing.render.hud.TargetHUD;
 import com.xybakaqaq.flowing.render.ui.Draggable;
@@ -57,22 +55,25 @@ import com.xybakaqaq.flowing.modules.impl.player.InventoryHelper;
 import com.xybakaqaq.flowing.modules.impl.render.Animation;
 import com.xybakaqaq.flowing.modules.impl.render.BlockHighlight;
 import com.xybakaqaq.flowing.modules.impl.render.Camera;
+import com.xybakaqaq.flowing.modules.impl.render.FreeLook;
 import com.xybakaqaq.flowing.modules.impl.render.Crosshair;
 import com.xybakaqaq.flowing.modules.impl.render.HUD;
-import com.xybakaqaq.flowing.modules.impl.render.ClickGUI;
+import com.xybakaqaq.flowing.modules.impl.render.HideArmor;
 import com.xybakaqaq.flowing.utils.render.RenderUtils;
+import com.xybakaqaq.flowing.utils.render.ChamsRenderer;
 import com.xybakaqaq.flowing.utils.inventory.SilentHotbar;
 import com.xybakaqaq.flowing.utils.combat.CombatTarget;
 import com.xybakaqaq.flowing.utils.rotations.RotationManager;
 import com.xybakaqaq.flowing.utils.rotations.Rotation;
 
 public class ClientEvents {
-    private final Set<Module> keysDown = new HashSet<>();
 
     @SubscribeEvent
     public void onRenderPlayer(RenderPlayerEvent.Pre event) {
         LocalPlayer player = Minecraft.getInstance().player;
         var state = event.getRenderState();
+        HideArmor armor = ModuleManager.getInstance().getModule(HideArmor.class);
+        if (armor != null) armor.apply(state);
         Rotation rotation = RotationManager.getAnimationRotation();
         if (player == null || state.id != player.getId() || rotation == null) {
             return;
@@ -93,7 +94,6 @@ public class ClientEvents {
     public void onClientTick(ClientTickEvent.Post event) {
         ModuleManager.getInstance().onTick();
         InvMove.flushPausedActions();
-        handleBinds();
         RotationManager.tick(); // advance + emit silent rotations after module ticks
         Draggable.onTick();
         ConfigManager.onTick(); // debounced config flush
@@ -103,34 +103,15 @@ public class ClientEvents {
     // (Grim "Post" check), like vanilla's queued mouse clicks.
     @SubscribeEvent
     public void onClientTickPre(ClientTickEvent.Pre event) {
+        ModuleBindHandler.tick();
         SilentHotbar.tick();
         Velocity.tickLag();
         ModuleManager.getInstance().onPreTick();
     }
 
-    // Polls module keybinds instead of registering KeyMappings: keybinding
-    // registration is a mod-lifecycle event, long gone when hot-injected.
-    private void handleBinds() {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc.screen != null) {
-            keysDown.clear();
-            return;
-        }
-        long window = mc.getWindow().getWindow();
-        Module clickGui = ModuleManager.getInstance().getModule(ClickGUI.class);
-        for (Module module : ModuleManager.getInstance().getModules()) {
-            int key = module.getKey();
-            if (key == GLFW.GLFW_KEY_UNKNOWN || module == clickGui
-                    || (clickGui != null && key == clickGui.getKey())) {
-                continue;
-            }
-            boolean down = InputConstants.isKeyDown(window, key);
-            if (down && keysDown.add(module)) {
-                module.onBindPressed();
-            } else if (!down) {
-                keysDown.remove(module);
-            }
-        }
+    @SubscribeEvent
+    public void onCameraAngles(ViewportEvent.ComputeCameraAngles event) {
+        FreeLook.applyCameraAngles(event);
     }
 
     @SubscribeEvent
@@ -223,6 +204,9 @@ public class ClientEvents {
             if (hud != null) hud.render(graphics);
             Notification.render(graphics);
             TargetHUD.render(graphics);
+            KeyList.render(graphics);
+            ArmorHUD.render(graphics);
+            Scoreboard.render(graphics);
             Chat.render(graphics);
             Keystrokes.render(graphics);
             Crosshair.render(graphics);
@@ -232,12 +216,16 @@ public class ClientEvents {
         }
     }
 
-    // Hide the vanilla crosshair layer while the Crosshair module is enabled
+    // Custom HUD components control their vanilla layers through the same switches.
     @SubscribeEvent
     public void onRenderGuiLayer(RenderGuiLayerEvent.Pre event) {
         Module module = ModuleManager.getInstance().getModule(Crosshair.class);
         if (module != null && module.isEnabled() && VanillaGuiLayers.CROSSHAIR.equals(event.getName())) {
             event.setCanceled(true);
+        }
+        if (VanillaGuiLayers.SCOREBOARD_SIDEBAR.equals(event.getName())) {
+            Module hud = ModuleManager.getInstance().getModule(HUD.class);
+            if (hud != null && hud.isEnabled()) event.setCanceled(true);
         }
     }
 
@@ -261,6 +249,7 @@ public class ClientEvents {
     @SubscribeEvent
     public void onRenderLevel(RenderLevelStageEvent.AfterLevel event) {
         Minecraft mc = Minecraft.getInstance();
+        ChamsRenderer.render(event);
 
         // Per-frame aim assist (smooth, frame-rate independent)
         Module aim = ModuleManager.getInstance().getModule(AimAssist.class);

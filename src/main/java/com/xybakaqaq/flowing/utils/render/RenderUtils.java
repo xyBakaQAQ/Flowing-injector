@@ -34,6 +34,7 @@ import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.impl.render.ESP;
+import com.xybakaqaq.flowing.config.ClientSettings;
 
 /**
  * Drawing helpers, custom render types and the shared rendering logic for
@@ -181,7 +182,7 @@ public final class RenderUtils {
         if (!(module instanceof ESP esp) || !module.isEnabled() || !esp.is2D() || ESP_ENTRIES.isEmpty()) {
             return;
         }
-        Minecraft mc = Minecraft.getInstance();
+        Font font = ClientSettings.getInstance().font();
         for (EspEntry entry : ESP_ENTRIES) {
             int x1 = Math.round(entry.x1());
             int y1 = Math.round(entry.y1());
@@ -201,8 +202,8 @@ public final class RenderUtils {
             // name above the box
             if (esp.showName()) {
                 String name = entry.name();
-                g.drawString(mc.font, name, x1 + (x2 - x1 - mc.font.width(name)) / 2,
-                        y1 - mc.font.lineHeight - 2, color);
+                g.drawString(font, name, x1 + (x2 - x1 - font.width(name)) / 2,
+                        y1 - font.lineHeight - 2, color);
             }
 
             // health bar on the left
@@ -218,13 +219,13 @@ public final class RenderUtils {
             // health number below the bar (kept clear of the name)
             if (esp.showHealthText()) {
                 String hp = String.valueOf((int) Math.ceil(entry.health()));
-                g.drawString(mc.font, hp, barX + 1 - mc.font.width(hp) / 2, y2 + 2, 0xFFFFFFFF);
+                g.drawString(font, hp, barX + 1 - font.width(hp) / 2, y2 + 2, 0xFFFFFFFF);
             }
 
             // distance below the box
             if (esp.showDistance()) {
                 String dist = String.format(Locale.ROOT, "%.1fm", entry.distance());
-                g.drawString(mc.font, dist, x1 + (x2 - x1 - mc.font.width(dist)) / 2, y2 + 2, 0xFF9A9AA2);
+                g.drawString(font, dist, x1 + (x2 - x1 - font.width(dist)) / 2, y2 + 2, 0xFF9A9AA2);
             }
         }
     }

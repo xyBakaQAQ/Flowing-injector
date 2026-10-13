@@ -55,6 +55,9 @@ public final class SuperKnockback extends Module {
 
     public SuperKnockback() {
         super("SuperKnockback", "Reset sprint on attack using Packet, SprintTap or WTap", Category.COMBAT);
+        reSprintMin.linkMaximum(reSprintMax);
+        movementBlockMin.linkMaximum(movementBlockMax);
+        allowedMovementMin.linkMaximum(allowedMovementMax);
         group("General", mode, hurtTime, chance);
         group("Conditions", onlyFacing, onlyOnGround, notInWater);
         group("Movement", onlyOnMove, onlyForward);

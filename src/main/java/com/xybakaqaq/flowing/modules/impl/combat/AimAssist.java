@@ -1,5 +1,8 @@
 package com.xybakaqaq.flowing.modules.impl.combat;
 
+import org.lwjgl.glfw.GLFW;
+
+import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Entity;
@@ -23,6 +26,8 @@ public class AimAssist extends Module {
     private final NumberSetting fov = addSetting(new NumberSetting("FOV", 90, 10, 360, 5));
     // Fraction of the remaining angle covered per tick (1 = instant snap)
     private final NumberSetting speed = addSetting(new NumberSetting("Speed", 0.3, 0.05, 1, 0.05));
+    private final BooleanSetting clickOnly = addSetting(new BooleanSetting("ClickOnly", true));
+    private final BooleanSetting swordOnly = addSetting(new BooleanSetting("SwordOnly", true));
     private final BooleanSetting players = addSetting(new BooleanSetting("Players", true));
     private final BooleanSetting hostiles = addSetting(new BooleanSetting("Hostiles", true));
     private final BooleanSetting animals = addSetting(new BooleanSetting("Animals", false));
@@ -37,7 +42,15 @@ public class AimAssist extends Module {
      * so the aim feels identical at any frame rate.
      */
     public void onFrame() {
-        if (mc.player == null || mc.level == null || mc.screen != null) {
+        if (mc.player == null || mc.level == null || mc.screen != null
+                || !mc.isWindowActive() || mc.getOverlay() != null) {
+            return;
+        }
+        if (clickOnly.isEnabled() && GLFW.glfwGetMouseButton(mc.getWindow().getWindow(),
+                GLFW.GLFW_MOUSE_BUTTON_LEFT) != GLFW.GLFW_PRESS) {
+            return;
+        }
+        if (swordOnly.isEnabled() && !mc.player.getMainHandItem().is(ItemTags.SWORDS)) {
             return;
         }
         LivingEntity target = selectTarget();

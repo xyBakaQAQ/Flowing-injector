@@ -9,6 +9,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -34,6 +35,30 @@ public final class ScaffoldMovementPlanner {
     }
 
     public Line line() { return line; }
+
+    /** Add a return-to-route input on free axes before silent rotation transforms the keys. */
+    public Input stabilizeInput(Input input, float viewYaw, Vec3 position, Vec3 velocity, boolean grounded) {
+        if (line == null || (input.jump() && grounded)
+                || (input.forward() == input.backward() && input.left() == input.right())) {
+            return input;
+        }
+        Vec3 towardLine = line.nearest(position).subtract(position).multiply(1, 0, 1);
+        double tolerance = towardLine.dot(velocity.multiply(1, 0, 1)) > 0 ? 0.075 : 0.2;
+        if (towardLine.lengthSqr() < tolerance * tolerance) {
+            return input;
+        }
+
+        float targetYaw = (float) Math.toDegrees(Math.atan2(-towardLine.x, towardLine.z));
+        float relativeYaw = Mth.wrapDegrees(targetYaw - viewYaw);
+        boolean forwardHeld = input.forward() || input.backward();
+        boolean sidewaysHeld = input.left() || input.right();
+        return new Input(
+                forwardHeld ? input.forward() : relativeYaw > -90f && relativeYaw < 90f,
+                forwardHeld ? input.backward() : relativeYaw < -90f || relativeYaw > 90f,
+                sidewaysHeld ? input.left() : relativeYaw > -180f && relativeYaw < 0f,
+                sidewaysHeld ? input.right() : relativeYaw > 0f && relativeYaw < 180f,
+                input.jump(), input.shift(), input.sprint());
+    }
 
     public void reset() {
         placed.clear();
@@ -71,20 +96,14 @@ public final class ScaffoldMovementPlanner {
         return bootstrap.lerp(learned, blend);
     }
 
-    /** Detect support loss from the real body and velocity instead of only the stabilized route. */
+    /** Rescue actual support loss; route deviation belongs to movement stabilization. */
     public boolean needsRescue(LocalPlayer player, Level level) {
         AABB feet = player.getBoundingBox();
         if (!hasFootSupport(level, feet)) return true;
         Vec3 velocity = player.getDeltaMovement();
-        double halfWidth = player.getBbWidth() * 0.5;
-        for (int tick = 0; tick <= 2; tick++) {
+        for (int tick = 1; tick <= 2; tick++) {
             AABB projected = feet.move(velocity.x * tick, 0, velocity.z * tick);
-            if (tick > 0 && !hasFootSupport(level, projected)) return true;
-            if (line != null) {
-                Vec3 center = new Vec3((projected.minX + projected.maxX) * 0.5,
-                        line.anchor.y, (projected.minZ + projected.maxZ) * 0.5);
-                if (line.distanceSquared(center) > halfWidth * halfWidth) return true;
-            }
+            if (!hasFootSupport(level, projected)) return true;
         }
         return false;
     }

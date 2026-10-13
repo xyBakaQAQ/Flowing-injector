@@ -15,6 +15,7 @@ import com.xybakaqaq.flowing.utils.rotations.Rotation;
 import com.xybakaqaq.flowing.utils.rotations.RotationManager;
 import com.xybakaqaq.flowing.utils.scaffold.ScaffoldRotationState;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
@@ -24,6 +25,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.FallingBlock;
+import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -54,6 +56,7 @@ public class Scaffold extends Module {
     private final NumberSetting ticksUntilReset = addSetting(new NumberSetting("TicksUntilReset", 5, 1, 30, 1));
     private final NumberSetting resetThreshold = addSetting(new NumberSetting("ResetThreshold", 2, 1, 10, 0.5));
     private final ModeSetting movementFix = addSetting(new ModeSetting("MovementFix", "Silent", "Off", "Strict", "Silent"));
+    private final BooleanSetting stabilizeMovement = addSetting(new BooleanSetting("StabilizeMovement", true));
     private final BooleanSetting edgeSneak = addSetting(new BooleanSetting("EdgeSneak", false));
 
     private LocalPlayer session;
@@ -73,6 +76,7 @@ public class Scaffold extends Module {
             setting.inGroup(setting == rotations || setting == movementFix || setting == rotationMode
                     || setting == horizontalTurnSpeed || setting == verticalTurnSpeed
                     || setting == ticksUntilReset || setting == resetThreshold ? "Rotation"
+                    : setting == stabilizeMovement ? "Movement"
                     : setting == edgeSneak ? "Safety"
                     : setting == prediction || setting == bootstrapBackoff || setting == predictionCutoff
                     || setting == warmupPlacements ? "Prediction" : "Placement");
@@ -338,6 +342,19 @@ public class Scaffold extends Module {
     public static boolean isActive() {
         Scaffold module = ModuleManager.getInstance().getModule(Scaffold.class);
         return module != null && module.isEnabled();
+    }
+
+    /** Called with raw keyboard input and the real view yaw, before rotation correction. */
+    public static Input stabilizeInput(ClientInput input, float viewYaw) {
+        Input keys = input.keyPresses;
+        Scaffold module = ModuleManager.getInstance().getModule(Scaffold.class);
+        if (module == null || !module.isEnabled() || !module.stabilizeMovement.isEnabled()
+                || mc.player == null || input != mc.player.input || mc.screen != null
+                || mc.player != module.session || mc.level != module.sessionLevel) {
+            return keys;
+        }
+        return module.planner.stabilizeInput(keys, viewYaw, mc.player.position(),
+                mc.player.getDeltaMovement(), mc.player.onGround());
     }
 
     private record Placement(BlockPos target, BlockHitResult hit, Rotation rotation, int slot, InteractionHand hand) {}

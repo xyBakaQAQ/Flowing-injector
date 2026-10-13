@@ -121,6 +121,14 @@ public final class PatchEngine {
 
     private static void weave(MethodNode method, Hook hook, String targetOwner) {
         boolean weaveGate = hook.module().startsWith("prop:");
+        if (hook.callback().startsWith("prop-argument:")) {
+            if (hook.at() != Inject.At.HEAD || !hook.invoke().isEmpty() || !hook.field().isEmpty()) {
+                throw new IllegalStateException("Argument callback requires a method head target");
+            }
+            method.instructions.insert(RuntimePatchEngine.propertyArgumentCallback(method,
+                    hook.callback().substring("prop-argument:".length()), hook.callbackArg()));
+            return;
+        }
         if (hook.callback().startsWith("prop-value:") || hook.callback().startsWith("prop-field:")
                 || hook.callback().startsWith("prop-receiver:")) {
             weaveValueCallback(method, hook, targetOwner);

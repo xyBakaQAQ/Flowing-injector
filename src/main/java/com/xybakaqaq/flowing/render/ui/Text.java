@@ -1,10 +1,10 @@
 package com.xybakaqaq.flowing.render.ui;
 
-import net.minecraft.client.Minecraft;
+import com.xybakaqaq.flowing.config.ClientSettings;
 import net.minecraft.client.gui.GuiGraphics;
 
 /**
- * A text label. Measures its own intrinsic size from the Minecraft font, so it slots straight into
+ * A text label. Measures its own intrinsic size from the selected UI font, so it slots straight into
  * the flexbox layout. The string and color are mutable (for binding via {@link State#bind}).
  */
 public final class Text extends Component {
@@ -38,7 +38,7 @@ public final class Text extends Component {
     }
 
     private static net.minecraft.client.gui.Font mcFont() {
-        return Minecraft.getInstance().font;
+        return ClientSettings.getInstance().font();
     }
 
     @Override

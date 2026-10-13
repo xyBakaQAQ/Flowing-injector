@@ -82,13 +82,19 @@ public class Teams extends Module {
     }
 
     private static boolean sameTeam(Minecraft mc, Entity entity) {
-        Team self = mc.player.getTeam();
+        Team self = null;
+        if (mc.player != null) {
+            self = mc.player.getTeam();
+        }
         Team other = entity.getTeam();
         return self != null && other != null && (self == other || self.isAlliedTo(other));
     }
 
     private static boolean sameTabColor(Minecraft mc, Entity entity) {
-        Integer self = tabNameColor(mc, mc.player.getUUID());
+        Integer self = null;
+        if (mc.player != null) {
+            self = tabNameColor(mc, mc.player.getUUID());
+        }
         Integer other = tabNameColor(mc, entity.getUUID());
         return self != null && self.equals(other);
     }

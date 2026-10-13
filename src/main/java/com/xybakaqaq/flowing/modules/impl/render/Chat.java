@@ -17,4 +17,9 @@ public class Chat extends Module {
     public String getPatchClass() {
         return "com.xybakaqaq.flowing.patch.ChatComponentPatch";
     }
+
+    @Override
+    protected void onDisable() {
+        com.xybakaqaq.flowing.render.hud.Chat.restoreVanillaLayout();
+    }
 }

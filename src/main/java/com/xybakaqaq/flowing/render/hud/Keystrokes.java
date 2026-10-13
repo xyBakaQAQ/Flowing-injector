@@ -7,8 +7,10 @@ import java.util.function.BooleanSupplier;
 import org.lwjgl.glfw.GLFW;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 
+import com.xybakaqaq.flowing.config.ClientSettings;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.render.ui.Draggable;
 
@@ -74,13 +76,18 @@ public final class Keystrokes {
         drag.update(g, panelW, panelH);
         int x = drag.x();
         int y = drag.y();
+        ClientSettings settings = ClientSettings.getInstance();
+        Font font = settings.font();
 
         for (Cap cap : caps) {
             int cx = x + PAD + cap.x;
             int cy = y + PAD + cap.y;
-            g.fill(cx, cy, cx + cap.w, cy + KEY, cap.pressed.getAsBoolean() ? BG_PRESSED : BG);
-            int tw = mc.font.width(cap.label);
-            g.drawString(mc.font, cap.label, cx + (cap.w - tw) / 2, cy + (KEY - mc.font.lineHeight) / 2, TEXT);
+            boolean pressed = cap.pressed.getAsBoolean();
+            if (settings.background() || pressed) {
+                g.fill(cx, cy, cx + cap.w, cy + KEY, pressed ? BG_PRESSED : BG);
+            }
+            int tw = font.width(cap.label);
+            g.drawString(font, cap.label, cx + (cap.w - tw) / 2, cy + (KEY - font.lineHeight) / 2, TEXT);
         }
     }
 

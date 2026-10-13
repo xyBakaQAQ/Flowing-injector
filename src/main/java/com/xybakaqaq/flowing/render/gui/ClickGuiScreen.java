@@ -3,210 +3,682 @@ package com.xybakaqaq.flowing.render.gui;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashSet;
-import java.util.List;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
 import org.lwjgl.glfw.GLFW;
 
+import com.xybakaqaq.flowing.config.ClientSettings;
+
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
+import net.minecraft.util.FormattedCharSequence;
 
-import com.xybakaqaq.flowing.render.ui.Anim;
-import com.xybakaqaq.flowing.render.ui.Text;
-import com.xybakaqaq.flowing.render.ui.UiScreen;
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
+import com.xybakaqaq.flowing.modules.impl.misc.Nickname;
+import com.xybakaqaq.flowing.modules.impl.render.ClickGUI;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ColorSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
 import com.xybakaqaq.flowing.modules.settings.Setting;
+import com.xybakaqaq.flowing.modules.settings.StringSetting;
+import com.xybakaqaq.flowing.render.ui.Anim;
+import com.xybakaqaq.flowing.render.ui.UiScreen;
+import com.xybakaqaq.flowing.render.ui.UiShapes;
 
-/**
- * The ClickGUI, built on the {@link com.xybakaqaq.flowing.render.ui} framework: one draggable,
- * flexbox-laid-out panel per {@link Category}. Left-click a module to toggle it, right-click to
- * expand its settings and keybind row. Right-click a mode setting to choose from its full list.
- * Panel positions and expanded modules are remembered for the rest of the run.
- */
+/** Compact category navigation, module tabs and grouped settings in a single window. */
 public class ClickGuiScreen extends UiScreen {
-    private static final int PANEL_W = 120;
-    private static final int HEADER_H = 18;
-    private static final int ROW_H = 14;
+    private enum Page { MODULES, SETTINGS, CONFIGS }
+    private static final int ROW_H = 20;
+    private int windowColor, sidebarColor, cardColor, hoverColor, edgeColor, accentColor, selectedColor;
+    private int textColor, subtextColor, mutedColor;
 
-    private static final int PANEL_BG = 0xE014141A;
-    private static final int HEADER_BG = 0xFF22222C;
-    private static final int ACCENT = 0xFFC20C0C;
-    private static final int ENABLED_BG = 0x55C20C0C;
-    private static final int TEXT_COLOR = 0xFFE8E8EA;
-    private static final int SUBTEXT = 0xFF9A9AA2;
+    private static Category lastCategory = Category.COMBAT;
+    private static final Map<Category, Module> SELECTED_MODULES = new EnumMap<>(Category.class);
+    private static final Map<Category, Integer> MODULE_TAB_START = new EnumMap<>(Category.class);
+    private static final Map<Object, Integer> SETTINGS_SCROLL = new java.util.IdentityHashMap<>();
+    private static final Set<ColorSetting> OPEN_COLORS = new HashSet<>();
+    private static final Map<Object, Set<String>> COLLAPSED_GROUPS = new java.util.IdentityHashMap<>();
 
-    /** Panel positions and expanded modules, remembered for the rest of the run. */
-    private static final Map<Category, float[]> PANEL_POS = new EnumMap<>(Category.class);
-    private static final Map<Category, Float> PANEL_SCROLL = new EnumMap<>(Category.class);
-    private static final Set<Module> EXPANDED = new HashSet<>();
-
-    private final Map<Category, CategoryPanel> panels = new EnumMap<>(Category.class);
-    private final Map<Category, com.xybakaqaq.flowing.render.ui.Component> headers = new EnumMap<>(Category.class);
-
-    private Category dragCat;
-    private double dragOffX;
-    private double dragOffY;
+    private Category selectedCategory = lastCategory;
+    private Module selectedModule;
+    private Page page = Page.MODULES;
+    private boolean dualPane;
+    private boolean shortScreen;
+    private int windowX, windowY, windowWidth, windowHeight;
+    private int sidebarWidth, titleHeight, navRowHeight;
+    private int contentX, contentY, contentWidth, contentHeight;
+    private int tabsY, tabStart;
+    private boolean moreTabs;
+    private final List<ModuleTab> moduleTabs = new ArrayList<>();
+    private boolean draggingWindow;
+    private int dragOffsetX, dragOffsetY;
+    private int savedWindowX = -1, savedWindowY = -1;
+    private ScrollPane settingsPane;
+    private ConfigPage configPage;
     private NumberRow activeSlider;
     private ColorPickerRow activeColor;
+    private StringRow activeText;
     private Module binding;
     private ModeSetting expandedMode;
     private int activeModeIndex;
-    private CategoryPanel modePanel;
+    private ScrollPane modePanel;
     private final List<ModeOptionRow> modeOptions = new ArrayList<>();
+    private int renderMouseX;
+    private int renderMouseY;
+    private float renderPartialTick;
 
-    private static final Set<ColorSetting> OPEN_COLORS = new HashSet<>();
-    private static final Map<Module, Set<String>> OPEN_GROUPS = new java.util.HashMap<>();
+    private record ModuleTab(Module module, int x, int width) {}
 
     public ClickGuiScreen() {
-        super(Component.literal("ClickGUI"));
+        super(Component.literal("Flowing"));
+    }
+
+    @Override
+    protected void init() {
+        font = ClientSettings.getInstance().font();
+        refreshTheme();
+        cancelInteraction();
+        layoutWindow();
+        if (configPage == null) configPage = new ConfigPage(font);
+        else Nickname.renderOriginalText(() -> configPage.setFont(font));
+        layoutConfig();
+        super.init();
+    }
+
+    private void layoutWindow() {
+        windowWidth = Math.max(1, Math.min(width - 12, Math.min(424, Math.max(260, Math.round(width * 0.76f)))));
+        windowHeight = Math.max(1, Math.min(height - 12, Math.min(272, Math.max(146, Math.round(height * 0.76f)))));
+        shortScreen = windowHeight < 220;
+        windowX = savedWindowX < 0 ? (width - windowWidth) / 2 : Math.clamp(savedWindowX, 0, Math.max(0, width - windowWidth));
+        windowY = savedWindowY < 0 ? (height - windowHeight) / 2 : Math.clamp(savedWindowY, 0, Math.max(0, height - windowHeight));
+        sidebarWidth = windowWidth < 360 ? 32 : 98;
+        titleHeight = shortScreen ? 26 : 34;
+        navRowHeight = Math.max(1, Math.min(shortScreen ? 14 : 22,
+                (windowHeight - titleHeight - (shortScreen ? 6 : 23) - 10) / (Category.values().length + 2)));
+        contentX = windowX + sidebarWidth + 6;
+        tabsY = windowY + titleHeight + 1;
+        contentY = page == Page.MODULES ? tabsY + 28 : tabsY + 5;
+        contentWidth = Math.max(1, windowWidth - sidebarWidth - 12);
+        contentHeight = Math.max(1, windowY + windowHeight - 6 - contentY);
+        dualPane = contentWidth >= 300;
+    }
+
+    private void layoutConfig() {
+        if (configPage != null) Nickname.renderOriginalText(
+                () -> configPage.layoutInBounds(contentX, contentY, contentWidth, contentHeight));
     }
 
     @Override
     protected com.xybakaqaq.flowing.render.ui.Component build() {
+        layoutWindow();
+        layoutConfig();
+        settingsPane = null;
         modePanel = null;
         modeOptions.clear();
-        panels.clear();
-        headers.clear();
-        com.xybakaqaq.flowing.render.ui.Component root =
+        com.xybakaqaq.flowing.render.ui.Component tree =
                 new com.xybakaqaq.flowing.render.ui.Component().free().size(width, height);
+        if (page == Page.CONFIGS) {
+            expandedMode = null;
+            return tree;
+        }
+        if (page == Page.SETTINGS) {
+            ClientSettings client = ClientSettings.getInstance();
+            tree.add(settingsContent(client, client.getSettings(), null));
+            if (modePanel == null) expandedMode = null;
+            return tree;
+        }
+        List<Module> modules = ModuleManager.getInstance().getModules(selectedCategory);
+        Module remembered = SELECTED_MODULES.get(selectedCategory);
+        if (selectedModule == null || !modules.contains(selectedModule)) {
+            selectedModule = remembered != null && modules.contains(remembered)
+                    ? remembered : modules.isEmpty() ? null : modules.getFirst();
+        }
+        if (selectedModule != null) SELECTED_MODULES.put(selectedCategory, selectedModule);
+        layoutModuleTabs(modules);
 
-        int index = 0;
-        for (Category category : Category.values()) {
-            List<Module> modules = ModuleManager.getInstance().getModules(category);
-            if (modules.isEmpty()) {
-                continue;
+        if (selectedModule != null) {
+            tree.add(settingsContent(selectedModule, selectedModule.getSettings(), selectedModule));
+        }
+        if (modePanel == null) expandedMode = null;
+        return tree;
+    }
+
+    private com.xybakaqaq.flowing.render.ui.Component settingsContent(Object owner,
+            List<Setting<?>> settings, Module module) {
+        settingsPane = new ScrollPane(owner);
+        settingsPane.pos(contentX, contentY);
+        settingsPane.size(contentWidth, contentHeight);
+        int columnWidth = dualPane ? (contentWidth - 6) / 2 : contentWidth;
+        com.xybakaqaq.flowing.render.ui.Component left = settingsColumn(columnWidth);
+        com.xybakaqaq.flowing.render.ui.Component right = dualPane
+                ? settingsColumn(contentWidth - columnWidth - 6) : left;
+        settingsPane.body.add(left);
+        if (dualPane) settingsPane.body.add(right);
+        if (module != null) {
+            com.xybakaqaq.flowing.render.ui.Component bindingCard = settingsCard();
+            bindingCard.add(new SectionRow("GENERAL"), new BindRow(module));
+            left.add(bindingCard);
+        }
+        Map<String, List<Setting<?>>> groups = new LinkedHashMap<>();
+        for (Setting<?> setting : settings) {
+            if (setting.isVisible()) groups.computeIfAbsent(setting.getGroup(), key -> new ArrayList<>()).add(setting);
+        }
+        COLLAPSED_GROUPS.computeIfAbsent(owner, key -> new HashSet<>());
+        int leftHeight = module == null ? 0 : 46;
+        int rightHeight = 0;
+        for (var group : groups.entrySet()) {
+            List<Setting<?>> values = group.getValue();
+            if (dualPane && group.getKey().isEmpty() && values.size() > 6) {
+                int split = (values.size() + 1) / 2;
+                addSettingsCard(left, owner, "", "MAIN", values.subList(0, split));
+                addSettingsCard(right, owner, "", "OTHER", values.subList(split, values.size()));
+                leftHeight += settingHeight(values.subList(0, split));
+                rightHeight += settingHeight(values.subList(split, values.size()));
+            } else {
+                boolean useRight = dualPane && rightHeight < leftHeight;
+                addSettingsCard(useRight ? right : left, owner, group.getKey(), "MAIN", values);
+                if (useRight) rightHeight += settingHeight(values);
+                else leftHeight += settingHeight(values);
             }
-            float[] pos = PANEL_POS.get(category);
-            if (pos == null) {
-                pos = new float[]{8 + index * (PANEL_W + 8), 8};
-                PANEL_POS.put(category, pos);
+        }
+        return settingsPane;
+    }
+
+    private com.xybakaqaq.flowing.render.ui.Component settingsColumn(int columnWidth) {
+        return new com.xybakaqaq.flowing.render.ui.Component().width(columnWidth)
+                .dir(com.xybakaqaq.flowing.render.ui.Component.Axis.COLUMN)
+                .align(com.xybakaqaq.flowing.render.ui.Component.Align.STRETCH).gap(6);
+    }
+
+    private com.xybakaqaq.flowing.render.ui.Component settingsCard() {
+        return new com.xybakaqaq.flowing.render.ui.Component() {
+            @Override
+            protected void drawSelf(GuiGraphics g) {
+                bg = cardColor;
+                borderColor = edgeColor;
+                super.drawSelf(g);
             }
-            index++;
+        }
+                .dir(com.xybakaqaq.flowing.render.ui.Component.Axis.COLUMN)
+                .align(com.xybakaqaq.flowing.render.ui.Component.Align.STRETCH)
+                .padding(4).bg(cardColor).radius(3).border(edgeColor,
+                        1f / Math.max(1f, Minecraft.getInstance().getWindow().getGuiScale()));
+    }
 
-            CategoryPanel panel = new CategoryPanel(category);
-            panel.pos(pos[0], pos[1]);
-
-            com.xybakaqaq.flowing.render.ui.Component header = new Text(category.name(), TEXT_COLOR)
-                    .height(HEADER_H)
-                    .padding(6, 0, 0, 0);
-            header.bg(HEADER_BG);
-            panel.add(header);
-            panel.add(panel.body);
-
-            for (Module module : modules) {
-                panel.body.add(new ModuleRow(module));
-                if (EXPANDED.contains(module)) {
-                    Map<String, List<Setting<?>>> groups = new LinkedHashMap<>();
-                    for (Setting<?> setting : module.getSettings()) {
-                        if (setting.isVisible()) {
-                            groups.computeIfAbsent(setting.getGroup(), key -> new ArrayList<>()).add(setting);
-                        }
-                    }
-                    for (var group : groups.entrySet()) {
-                        if (!group.getKey().isEmpty()) {
-                            panel.body.add(new GroupRow(module, group.getKey()));
-                            if (!OPEN_GROUPS.getOrDefault(module, Set.of()).contains(group.getKey())) {
-                                continue;
-                            }
-                        }
-                        for (Setting<?> setting : group.getValue()) {
-                            panel.body.add(rowFor(setting));
-                            if (setting == expandedMode && setting instanceof ModeSetting modeSetting) {
-                                modePanel = panel;
-                                int modeIndex = 0;
-                                for (String mode : modeSetting.getModes()) {
-                                    ModeOptionRow option = new ModeOptionRow(modeSetting, mode, modeIndex++);
-                                    modeOptions.add(option);
-                                    panel.body.add(option);
-                                }
-                            }
-                            if (setting instanceof ColorSetting colorSetting && OPEN_COLORS.contains(colorSetting)) {
-                                panel.body.add(new ColorPickerRow(colorSetting));
-                            }
-                        }
-                    }
-                    panel.body.add(new BindRow(module));
+    private void addSettingsCard(com.xybakaqaq.flowing.render.ui.Component column, Object owner, String group,
+                                 String ungroupedTitle, List<Setting<?>> values) {
+        com.xybakaqaq.flowing.render.ui.Component card = settingsCard();
+        card.add(group.isEmpty() ? new SectionRow(ungroupedTitle) : new GroupRow(owner, group));
+        column.add(card);
+        if (!group.isEmpty() && COLLAPSED_GROUPS.get(owner).contains(group)) return;
+        for (Setting<?> setting : values) {
+            card.add(rowFor(setting));
+            if (setting == expandedMode && setting instanceof ModeSetting mode) {
+                modePanel = settingsPane;
+                int index = 0;
+                for (String choice : mode.getModes()) {
+                    ModeOptionRow option = new ModeOptionRow(mode, choice, index++);
+                    modeOptions.add(option);
+                    card.add(option);
                 }
             }
-            panels.put(category, panel);
-            headers.put(category, header);
-            root.add(panel);
+            if (setting instanceof ColorSetting color && OPEN_COLORS.contains(color)) card.add(new ColorPickerRow(color));
         }
-        if (modePanel == null) {
-            expandedMode = null;
+    }
+
+    private int settingHeight(List<Setting<?>> settings) {
+        int result = 26;
+        for (Setting<?> setting : settings) result += setting instanceof NumberSetting ? 28
+                : setting instanceof StringSetting ? 36 : ROW_H;
+        return result;
+    }
+
+    private void layoutModuleTabs(List<Module> modules) {
+        moduleTabs.clear();
+        tabStart = Math.clamp(MODULE_TAB_START.getOrDefault(selectedCategory, 0), 0, Math.max(0, modules.size() - 1));
+        MODULE_TAB_START.put(selectedCategory, tabStart);
+        int cursor = contentX + 12;
+        int end = contentX + contentWidth - 12;
+        int index = tabStart;
+        while (index < modules.size()) {
+            Module module = modules.get(index);
+            int tabWidth = Math.min(end - contentX - 12, font.width(module.getName()) + 14);
+            if (cursor + tabWidth > end) break;
+            moduleTabs.add(new ModuleTab(module, cursor, tabWidth));
+            cursor += tabWidth + 2;
+            index++;
         }
-        return root;
+        moreTabs = index < modules.size();
+    }
+
+    private void scrollModuleTabs(int amount) {
+        List<Module> modules = ModuleManager.getInstance().getModules(selectedCategory);
+        MODULE_TAB_START.put(selectedCategory,
+                Math.clamp(tabStart + amount, 0, Math.max(0, modules.size() - 1)));
+        layoutModuleTabs(modules);
+    }
+
+    private boolean isSettingsHover(Row row) {
+        return settingsPane != null && settingsPane.contains(renderMouseX, renderMouseY)
+                && row.contains(renderMouseX, renderMouseY);
     }
 
     private com.xybakaqaq.flowing.render.ui.Component rowFor(Setting<?> setting) {
-        if (setting instanceof BooleanSetting booleanSetting) {
-            return new BooleanRow(booleanSetting);
-        }
-        if (setting instanceof NumberSetting numberSetting) {
-            return new NumberRow(numberSetting);
-        }
-        if (setting instanceof ModeSetting modeSetting) {
-            return new ModeRow(modeSetting);
-        }
-        if (setting instanceof ColorSetting colorSetting) {
-            return new ColorRow(colorSetting);
-        }
+        if (setting instanceof BooleanSetting value) return new BooleanRow(value);
+        if (setting instanceof NumberSetting value) return new NumberRow(value);
+        if (setting instanceof ModeSetting value) return new ModeRow(value);
+        if (setting instanceof ColorSetting value) return new ColorRow(value);
+        if (setting instanceof StringSetting value) return new StringRow(value);
         throw new IllegalArgumentException("No row type for " + setting.getClass());
     }
 
     private void rebuild() {
+        refreshFont();
+        clearTextEdit();
+        activeSlider = null;
+        activeColor = null;
         root = build();
         root.measure();
         root.arrange(0, 0, width, height);
     }
 
+    private void refreshFont() {
+        font = ClientSettings.getInstance().font();
+        if (configPage != null) Nickname.renderOriginalText(() -> configPage.setFont(font));
+    }
+
+    private void refreshTheme() {
+        ClientSettings client = ClientSettings.getInstance();
+        windowColor = client.windowColor();
+        sidebarColor = client.surfaceColor(0xFF0D141D);
+        cardColor = client.surfaceColor(0xFF111A25);
+        hoverColor = client.surfaceColor(0xFF162535);
+        edgeColor = client.surfaceColor(0xFF1C2B3A);
+        accentColor = client.accentColor();
+        selectedColor = client.highlightColor(0xFF0C2A3E);
+        textColor = client.textColor(0xFFDCE6EE);
+        subtextColor = client.textColor(0xFF93A4B5);
+        mutedColor = client.textColor(0xFF526577);
+    }
+
+    private void clearTextEdit() {
+        if (activeText != null) activeText.editor.setFocused(false);
+        activeText = null;
+    }
+
+    private void cancelInteraction() {
+        draggingWindow = false;
+        clearTextEdit();
+        binding = null;
+        activeSlider = null;
+        activeColor = null;
+        expandedMode = null;
+        if (configPage != null) configPage.blur();
+    }
+
+    private void selectPage(Page page, Category category) {
+        cancelInteraction();
+        this.page = page;
+        if (page == Page.MODULES) {
+            selectedCategory = category;
+            lastCategory = category;
+            selectedModule = SELECTED_MODULES.get(category);
+        } else if (page == Page.CONFIGS) configPage.enter();
+        rebuild();
+    }
+
+    private void selectModule(Module module) {
+        cancelInteraction();
+        selectedModule = module;
+        SELECTED_MODULES.put(selectedCategory, module);
+        rebuild();
+    }
+
     @Override
     protected int dim() {
-        return 0; // keep the game visible behind the panels
+        return 0;
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false;
     }
 
     @Override
     public void removed() {
-        expandedMode = null;
+        cancelInteraction();
+        ClickGUI.finishMovementSession();
         modePanel = null;
         modeOptions.clear();
-        activeSlider = null;
-        activeColor = null;
-        dragCat = null;
-        binding = null;
         super.removed();
     }
 
-    // ---------- input ----------
-
     @Override
-    public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (button == 0) {
-            for (Map.Entry<Category, com.xybakaqaq.flowing.render.ui.Component> entry : headers.entrySet()) {
-                if (entry.getValue().contains(mouseX, mouseY)) {
-                    dragCat = entry.getKey();
-                    com.xybakaqaq.flowing.render.ui.Component panel = panels.get(dragCat);
-                    dragOffX = mouseX - panel.posX();
-                    dragOffY = mouseY - panel.posY();
-                    return true;
+    public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+        refreshTheme();
+        if (font != ClientSettings.getInstance().font()) {
+            rebuild();
+        }
+        renderMouseX = mouseX;
+        renderMouseY = mouseY;
+        renderPartialTick = partialTick;
+        drawWindow(g, mouseX, mouseY);
+        super.render(g, mouseX, mouseY, partialTick);
+        if (page == Page.CONFIGS && configPage != null) {
+            g.enableScissor(contentX, contentY, contentX + contentWidth, contentY + contentHeight);
+            try {
+                Nickname.renderOriginalText(() -> configPage.render(g, mouseX, mouseY, partialTick));
+            } finally {
+                g.disableScissor();
+            }
+        }
+    }
+
+    private void drawWindow(GuiGraphics g, int mouseX, int mouseY) {
+        g.fill(0, 0, width, height, 0x3303060A);
+        UiShapes.roundedShadow(g, windowX, windowY + 2, windowWidth, windowHeight, 4, 3, 0x50000000);
+        UiShapes.roundedGradient(g, windowX, windowY, windowWidth, windowHeight, 4,
+                ClientSettings.getInstance().surfaceColor(0xFF101923), windowColor);
+        UiShapes.roundedRect(g, windowX + 1, windowY + 1, sidebarWidth, windowHeight - 2, 3, sidebarColor);
+        g.fill(windowX + sidebarWidth - 3, windowY + 1, windowX + sidebarWidth, windowY + windowHeight - 1, sidebarColor);
+        UiShapes.line(g, windowX + sidebarWidth, windowY + 1, windowX + sidebarWidth,
+                windowY + windowHeight - 1, UiShapes.lineThickness(g), edgeColor);
+        UiShapes.line(g, windowX + sidebarWidth + 1, windowY + titleHeight, windowX + windowWidth - 1,
+                windowY + titleHeight, UiShapes.lineThickness(g), edgeColor);
+        UiShapes.thinOutline(g, windowX, windowY, windowWidth, windowHeight, 4, edgeColor);
+
+        int logoX = windowX + (sidebarWidth == 32 ? 11 : 10);
+        int logoY = windowY + (titleHeight - 11) / 2;
+        UiShapes.roundedRect(g, logoX, logoY, 2, 11, 1, accentColor);
+        UiShapes.roundedRect(g, logoX + 2, logoY, 8, 2, 1, accentColor);
+        UiShapes.roundedRect(g, logoX + 2, logoY + 5, 5, 2, 1, accentColor);
+        if (sidebarWidth > 32) drawText(g, "FLOWING", windowX + 26, windowY, titleHeight, textColor);
+
+        int closeX = windowX + windowWidth - 21;
+        boolean closeHover = inside(mouseX, mouseY, closeX, windowY + (titleHeight - 16) / 2, 16, 16);
+        if (closeHover) UiShapes.roundedRect(g, closeX, windowY + (titleHeight - 16) / 2, 16, 16, 2, hoverColor);
+        float closeY = windowY + titleHeight / 2f;
+        float closeStroke = Math.max(0.65f, UiShapes.lineThickness(g));
+        UiShapes.line(g, closeX + 5, closeY - 3, closeX + 11, closeY + 3,
+                closeStroke, closeHover ? textColor : mutedColor);
+        UiShapes.line(g, closeX + 11, closeY - 3, closeX + 5, closeY + 3,
+                closeStroke, closeHover ? textColor : mutedColor);
+        int titleSpace = contentWidth - 22;
+        if (page == Page.MODULES && selectedModule != null) {
+            int checkX = windowX + windowWidth - 38;
+            int checkY = windowY + (titleHeight - 10) / 2;
+            drawCheckbox(g, checkX, checkY, selectedModule.isEnabled());
+            drawTextRight(g, "Enabled", checkX - 4, windowY, titleHeight, subtextColor);
+            titleSpace -= 59;
+            if (inside(mouseX, mouseY, checkX - font.width("Enabled") - 6,
+                    windowY + 2, font.width("Enabled") + 18, titleHeight - 4)) {
+                tooltip(g, (selectedModule.isEnabled() ? "Disable " : "Enable ") + selectedModule.getName(),
+                        mouseX, mouseY);
+            }
+        }
+        String title = switch (page) {
+            case MODULES -> categoryTitle(selectedCategory).toUpperCase(Locale.ROOT);
+            case SETTINGS -> "SETTINGS";
+            case CONFIGS -> "CONFIGS";
+        };
+        drawText(g, fitText(title,
+                titleSpace), contentX + 2, windowY, titleHeight, subtextColor);
+        drawSidebar(g, mouseX, mouseY);
+        if (page == Page.MODULES) drawModuleTabs(g, mouseX, mouseY);
+    }
+
+    private int navigationY() {
+        return windowY + titleHeight + (shortScreen ? 6 : 23);
+    }
+
+    private int configNavigationY() {
+        return windowY + windowHeight - navRowHeight - 6;
+    }
+
+    private int settingsNavigationY() {
+        return configNavigationY() - navRowHeight;
+    }
+
+    private void drawSidebar(GuiGraphics g, int mouseX, int mouseY) {
+        if (!shortScreen && sidebarWidth > 32) drawText(g, "MODULES", windowX + 10,
+                windowY + titleHeight + 5, 16, mutedColor);
+        Category[] categories = Category.values();
+        for (int index = 0; index < categories.length; index++) {
+            drawNavigation(g, Page.MODULES, categories[index], navigationY() + index * navRowHeight, mouseX, mouseY);
+        }
+        int settingsY = settingsNavigationY();
+        UiShapes.line(g, windowX + 7, settingsY - 3, windowX + sidebarWidth - 7,
+                settingsY - 3, UiShapes.lineThickness(g), edgeColor);
+        drawNavigation(g, Page.SETTINGS, null, settingsY, mouseX, mouseY);
+        drawNavigation(g, Page.CONFIGS, null, configNavigationY(), mouseX, mouseY);
+    }
+
+    private void drawNavigation(GuiGraphics g, Page target, Category category, int rowY, int mouseX, int mouseY) {
+        boolean selected = page == target && (target != Page.MODULES || selectedCategory == category);
+        boolean hovered = inside(mouseX, mouseY, windowX + 4, rowY, sidebarWidth - 8, navRowHeight);
+        if (selected || hovered) UiShapes.roundedRect(g, windowX + 4, rowY,
+                sidebarWidth - 8, navRowHeight - 1, 2, selected ? selectedColor : hoverColor);
+        int color = selected ? accentColor : hovered ? textColor : subtextColor;
+        int iconX = windowX + (sidebarWidth == 32 ? 11 : 10);
+        drawCategoryIcon(g, iconX, rowY + (navRowHeight - 10) / 2, category, target, color);
+        String label = switch (target) {
+            case MODULES -> categoryTitle(category);
+            case SETTINGS -> "Settings";
+            case CONFIGS -> "Configs";
+        };
+        if (sidebarWidth > 32) drawText(g, label, windowX + 27, rowY, navRowHeight - 1, color);
+        if (hovered && sidebarWidth == 32) tooltip(g, label, mouseX, mouseY);
+    }
+
+    private void drawCategoryIcon(GuiGraphics g, int x, int y, Category category, Page target, int color) {
+        float stroke = Math.max(0.65f, UiShapes.lineThickness(g));
+        if (target == Page.SETTINGS) {
+            UiShapes.thinOutline(g, x + 1.5f, y + 1.5f, 7, 7, 3.5f, color);
+            UiShapes.thinOutline(g, x + 3.5f, y + 3.5f, 3, 3, 1.5f, color);
+            for (int index = 0; index < 8; index++) {
+                double angle = index * Math.PI / 4;
+                float dx = (float) Math.cos(angle);
+                float dy = (float) Math.sin(angle);
+                UiShapes.line(g, x + 5 + dx * 3.5f, y + 5 + dy * 3.5f,
+                        x + 5 + dx * 5, y + 5 + dy * 5, stroke, color);
+            }
+            return;
+        }
+        if (target == Page.CONFIGS) {
+            UiShapes.thinOutline(g, x + 1, y, 8, 10, 1.5f, color);
+            UiShapes.line(g, x + 3, y + 3.5f, x + 7, y + 3.5f, stroke, color);
+            UiShapes.line(g, x + 3, y + 6.5f, x + 6, y + 6.5f, stroke, color);
+            return;
+        }
+        switch (category) {
+            case COMBAT -> {
+                UiShapes.thinOutline(g, x + 1, y + 1, 8, 8, 4, color);
+                UiShapes.line(g, x + 5, y - 0.5f, x + 5, y + 2.5f, stroke, color);
+                UiShapes.line(g, x + 5, y + 7.5f, x + 5, y + 10.5f, stroke, color);
+                UiShapes.line(g, x - 0.5f, y + 5, x + 2.5f, y + 5, stroke, color);
+                UiShapes.line(g, x + 7.5f, y + 5, x + 10.5f, y + 5, stroke, color);
+            }
+            case MOVEMENT -> {
+                UiShapes.roundedRect(g, x + 5.5f, y - 0.5f, 2.5f, 2.5f, 1.25f, color);
+                UiShapes.line(g, x + 5.5f, y + 3, x + 4, y + 6.5f, stroke, color);
+                UiShapes.line(g, x + 5.5f, y + 3, x + 8.5f, y + 5, stroke, color);
+                UiShapes.line(g, x + 5.5f, y + 3, x + 2.5f, y + 3.5f, stroke, color);
+                UiShapes.line(g, x + 4, y + 6.5f, x + 7, y + 8, stroke, color);
+                UiShapes.line(g, x + 7, y + 8, x + 7.5f, y + 10.5f, stroke, color);
+                UiShapes.line(g, x + 4, y + 6.5f, x + 1, y + 10, stroke, color);
+            }
+            case PLAYER -> {
+                UiShapes.thinOutline(g, x + 3, y - 0.5f, 4, 4, 2, color);
+                UiShapes.thinOutline(g, x + 0.5f, y + 5, 9, 5.5f, 2.5f, color);
+            }
+            case RENDER -> {
+                UiShapes.thinOutline(g, x - 1, y + 2, 12, 6, 3, color);
+                UiShapes.roundedRect(g, x + 3.25f, y + 3.25f, 3.5f, 3.5f, 1.75f, color);
+            }
+            case MISC -> {
+                for (int row = 0; row < 3; row++) {
+                    float lineY = y + 1.5f + row * 3.5f;
+                    UiShapes.line(g, x, lineY, x + 10, lineY, stroke, color);
+                    float knobX = x + (row == 1 ? 7 : 3);
+                    UiShapes.roundedRect(g, knobX - 1, lineY - 1.5f, 2, 3, 0.8f, color);
                 }
             }
         }
-        return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    private void drawModuleTabs(GuiGraphics g, int mouseX, int mouseY) {
+        float stroke = Math.max(0.65f, UiShapes.lineThickness(g));
+        UiShapes.line(g, contentX + 7, tabsY + 9, contentX + 4, tabsY + 12, stroke, tabStart > 0 ? subtextColor : mutedColor);
+        UiShapes.line(g, contentX + 4, tabsY + 12, contentX + 7, tabsY + 15, stroke, tabStart > 0 ? subtextColor : mutedColor);
+        UiShapes.line(g, contentX + contentWidth - 7, tabsY + 9, contentX + contentWidth - 4,
+                tabsY + 12, stroke, moreTabs ? subtextColor : mutedColor);
+        UiShapes.line(g, contentX + contentWidth - 4, tabsY + 12, contentX + contentWidth - 7,
+                tabsY + 15, stroke, moreTabs ? subtextColor : mutedColor);
+        for (ModuleTab tab : moduleTabs) {
+            boolean selected = tab.module() == selectedModule;
+            boolean hovered = inside(mouseX, mouseY, tab.x(), tabsY + 2, tab.width(), 22);
+            if (selected || hovered) UiShapes.roundedRect(g, tab.x(), tabsY + 3,
+                    tab.width(), 20, 2, selected ? selectedColor : hoverColor);
+            drawText(g, fitText(tab.module().getName(), tab.width() - 14), tab.x() + 7, tabsY + 1, 22,
+                    selected ? accentColor : tab.module().isEnabled() ? textColor : subtextColor);
+            if (selected) UiShapes.line(g, tab.x() + 5, tabsY + 23.5f,
+                    tab.x() + tab.width() - 5, tabsY + 23.5f, 0.65f, accentColor);
+            if (hovered) tooltip(g, tab.module().getDescription(), mouseX, mouseY);
+        }
+    }
+
+    private void drawCheckbox(GuiGraphics g, int x, int y, boolean enabled) {
+        UiShapes.roundedGradient(g, x, y, 10, 10, 2,
+                enabled ? UiShapes.lerp(accentColor, 0xFFFFFFFF, 0.06f)
+                        : ClientSettings.getInstance().surfaceColor(0xFF16212D),
+                enabled ? UiShapes.lerp(accentColor, 0xFF000000, 0.18f)
+                        : ClientSettings.getInstance().surfaceColor(0xFF0D1620));
+        UiShapes.thinOutline(g, x, y, 10, 10, 2,
+                enabled ? UiShapes.lerp(accentColor, 0xFFFFFFFF, 0.28f) : edgeColor);
+        if (enabled) {
+            int markColor = ClientSettings.getInstance().accentTextColor();
+            UiShapes.line(g, x + 2.4f, y + 5.1f, x + 4.3f, y + 7.1f, 0.9f, markColor);
+            UiShapes.line(g, x + 4.3f, y + 7.1f, x + 7.8f, y + 2.9f, 0.9f, markColor);
+        }
+    }
+
+    private static String categoryTitle(Category category) {
+        String name = category.name().toLowerCase(Locale.ROOT);
+        return Character.toUpperCase(name.charAt(0)) + name.substring(1);
+    }
+
+    private void tooltip(GuiGraphics g, String value, int mouseX, int mouseY) {
+        g.setTooltipForNextFrame(font, font.split(Component.literal(value), Math.max(80, Math.min(240, width - 16))),
+                mouseX, mouseY);
+    }
+
+    private static boolean inside(double mx, double my, int x, int y, int w, int h) {
+        return mx >= x && mx < x + w && my >= y && my < y + h;
+    }
+
+    private boolean clickChrome(double mouseX, double mouseY, int button) {
+        if (button != 0 && button != 1) return false;
+        if (button == 0 && inside(mouseX, mouseY, windowX + windowWidth - 21,
+                windowY + (titleHeight - 16) / 2, 16, 16)) {
+            onClose();
+            return true;
+        }
+        Category[] categories = Category.values();
+        if (button == 0) {
+            for (int index = 0; index < categories.length; index++) {
+                if (inside(mouseX, mouseY, windowX + 4, navigationY() + index * navRowHeight,
+                        sidebarWidth - 8, navRowHeight)) {
+                    selectPage(Page.MODULES, categories[index]);
+                    return true;
+                }
+            }
+            if (inside(mouseX, mouseY, windowX + 4, settingsNavigationY(), sidebarWidth - 8, navRowHeight)) {
+                selectPage(Page.SETTINGS, null);
+                return true;
+            }
+            if (inside(mouseX, mouseY, windowX + 4, configNavigationY(), sidebarWidth - 8, navRowHeight)) {
+                selectPage(Page.CONFIGS, null);
+                return true;
+            }
+        }
+        if (page == Page.MODULES) {
+            if (button == 0 && inside(mouseX, mouseY, contentX, tabsY, 12, 24)) {
+                scrollModuleTabs(-1);
+                return true;
+            }
+            if (button == 0 && inside(mouseX, mouseY, contentX + contentWidth - 12, tabsY, 12, 24)) {
+                if (moreTabs) scrollModuleTabs(1);
+                return true;
+            }
+            for (ModuleTab tab : moduleTabs) {
+                if (inside(mouseX, mouseY, tab.x(), tabsY + 2, tab.width(), 22)) {
+                    if (button == 0) selectModule(tab.module());
+                    else {
+                        binding = null;
+                        tab.module().toggle();
+                        rebuild();
+                    }
+                    return true;
+                }
+            }
+            if (button == 0 && selectedModule != null && inside(mouseX, mouseY,
+                    windowX + windowWidth - 44 - font.width("Enabled"), windowY + 2,
+                    font.width("Enabled") + 18, titleHeight - 4)) {
+                binding = null;
+                selectedModule.toggle();
+                rebuild();
+                return true;
+            }
+        }
+        if (button == 0 && inside(mouseX, mouseY, windowX + 1, windowY + 1, windowWidth - 2, titleHeight - 1)) {
+            cancelInteraction();
+            draggingWindow = true;
+            dragOffsetX = (int) mouseX - windowX;
+            dragOffsetY = (int) mouseY - windowY;
+            return true;
+        }
+        return false;
+    }
+
+    /** Both the global GUI binding and inventory movement must leave editors alone. */
+    public boolean isTextInputFocused() {
+        return activeText != null && activeText.editor.isFocused()
+                || page == Page.CONFIGS && configPage != null && configPage.isEditing();
+    }
+
+    public boolean isBindingKey() {
+        return binding != null;
+    }
+
+    @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (clickChrome(mouseX, mouseY, button)) return true;
+        if (page == Page.CONFIGS) return Nickname.withOriginalText(() -> configPage.mouseClicked(mouseX, mouseY, button));
+        if (activeText != null && (!activeText.contains(mouseX, mouseY)
+                || settingsPane == null || !settingsPane.contains(mouseX, mouseY))) clearTextEdit();
+        if (super.mouseClicked(mouseX, mouseY, button)) return true;
+        return inside(mouseX, mouseY, windowX, windowY, windowWidth, windowHeight);
     }
 
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        if (draggingWindow) {
+            savedWindowX = Math.clamp((int) mouseX - dragOffsetX, 0, Math.max(0, width - windowWidth));
+            savedWindowY = Math.clamp((int) mouseY - dragOffsetY, 0, Math.max(0, height - windowHeight));
+            rebuild();
+            return true;
+        }
+        if (page == Page.CONFIGS) return Nickname.withOriginalText(() -> configPage.mouseDragged(mouseX, mouseY, button, dragX, dragY));
         if (activeSlider != null) {
             activeSlider.applyAt(mouseX);
             return true;
@@ -215,18 +687,18 @@ public class ClickGuiScreen extends UiScreen {
             activeColor.applyAt(mouseX, mouseY);
             return true;
         }
-        if (dragCat != null) {
-            float[] pos = PANEL_POS.get(dragCat);
-            pos[0] = (float) (mouseX - dragOffX);
-            pos[1] = (float) (mouseY - dragOffY);
-            panels.get(dragCat).pos(pos[0], pos[1]);
-            return true;
-        }
+        if (activeText != null) return Nickname.withOriginalText(
+                () -> activeText.editor.mouseDragged(mouseX, mouseY, button, dragX, dragY));
         return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
     }
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (draggingWindow) {
+            draggingWindow = false;
+            return true;
+        }
+        if (page == Page.CONFIGS) return Nickname.withOriginalText(() -> configPage.mouseReleased(mouseX, mouseY, button));
         if (activeSlider != null) {
             activeSlider = null;
             rebuild();
@@ -236,28 +708,40 @@ public class ClickGuiScreen extends UiScreen {
             activeColor = null;
             return true;
         }
-        if (dragCat != null) {
-            dragCat = null;
-            return true;
-        }
+        if (activeText != null) return Nickname.withOriginalText(() -> activeText.editor.mouseReleased(mouseX, mouseY, button));
         return super.mouseReleased(mouseX, mouseY, button);
     }
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        Category[] categories = Category.values();
-        for (int i = categories.length - 1; i >= 0; i--) {
-            CategoryPanel panel = panels.get(categories[i]);
-            if (panel != null && panel.contains(mouseX, mouseY)) {
-                panel.scrollBy((float) (-scrollY * ROW_H * 3));
-                return true;
-            }
+        if (page == Page.MODULES && inside(mouseX, mouseY, contentX, tabsY, contentWidth, 24)) {
+            if (scrollY != 0) scrollModuleTabs(scrollY > 0 ? -1 : 1);
+            return true;
+        }
+        if (page == Page.CONFIGS) return Nickname.withOriginalText(() -> configPage.mouseScrolled(mouseX, mouseY, scrollY));
+        ScrollPane pane = settingsPane != null && settingsPane.contains(mouseX, mouseY) ? settingsPane : null;
+        if (pane != null) {
+            if (pane == settingsPane) clearTextEdit();
+            pane.scrollBy((int) Math.round(-scrollY * ROW_H * 2));
+            return true;
         }
         return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
     }
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (page == Page.CONFIGS) {
+            if (Nickname.withOriginalText(() -> configPage.keyPressed(keyCode, scanCode, modifiers))) return true;
+            return super.keyPressed(keyCode, scanCode, modifiers);
+        }
+        if (activeText != null) {
+            if (keyCode == GLFW.GLFW_KEY_ESCAPE || keyCode == GLFW.GLFW_KEY_ENTER
+                    || keyCode == GLFW.GLFW_KEY_KP_ENTER || keyCode == GLFW.GLFW_KEY_TAB) {
+                clearTextEdit();
+                rebuild();
+            } else Nickname.withOriginalText(() -> activeText.editor.keyPressed(keyCode, scanCode, modifiers));
+            return true;
+        }
         if (binding != null) {
             binding.setKey(keyCode == GLFW.GLFW_KEY_ESCAPE ? GLFW.GLFW_KEY_UNKNOWN : keyCode);
             binding = null;
@@ -275,9 +759,7 @@ public class ClickGuiScreen extends UiScreen {
                 case GLFW.GLFW_KEY_HOME -> activeModeIndex = 0;
                 case GLFW.GLFW_KEY_END -> activeModeIndex = modeOptions.size() - 1;
                 case GLFW.GLFW_KEY_ENTER, GLFW.GLFW_KEY_KP_ENTER -> {
-                    if (activeModeIndex >= 0 && activeModeIndex < modeOptions.size()) {
-                        modeOptions.get(activeModeIndex).select();
-                    }
+                    if (activeModeIndex >= 0 && activeModeIndex < modeOptions.size()) modeOptions.get(activeModeIndex).select();
                     return true;
                 }
                 default -> { return super.keyPressed(keyCode, scanCode, modifiers); }
@@ -288,8 +770,11 @@ public class ClickGuiScreen extends UiScreen {
         return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
-    public boolean isBindingKey() {
-        return binding != null;
+    @Override
+    public boolean charTyped(char character, int modifiers) {
+        if (page == Page.CONFIGS) return Nickname.withOriginalText(() -> configPage.charTyped(character, modifiers));
+        if (activeText != null) return Nickname.withOriginalText(() -> activeText.editor.charTyped(character, modifiers));
+        return super.charTyped(character, modifiers);
     }
 
     private void revealModeChoice() {
@@ -299,77 +784,82 @@ public class ClickGuiScreen extends UiScreen {
         }
     }
 
-    /** Settings and expanded choices share the same clipped, scrollable panel body. */
-    private final class CategoryPanel extends com.xybakaqaq.flowing.render.ui.Component {
-        private final Category category;
+    /** Fixed viewport; only its body scrolls, and all row input is clipped to the viewport. */
+    private final class ScrollPane extends com.xybakaqaq.flowing.render.ui.Component {
         private final ScrollBody body = new ScrollBody();
-        private float scroll;
+        private final Object owner;
+        private int scroll;
 
-        CategoryPanel(Category category) {
-            this.category = category;
+        ScrollPane(Object owner) {
+            this.owner = owner;
             dir(Axis.COLUMN);
             align(Align.STRETCH);
-            width(PANEL_W);
-            bg(PANEL_BG);
+            add(body);
+        }
+
+        private int savedScroll() {
+            return SETTINGS_SCROLL.getOrDefault(owner, 0);
+        }
+
+        private void saveScroll() {
+            SETTINGS_SCROLL.put(owner, scroll);
         }
 
         @Override
         public void measure() {
             super.measure();
-            float availableHeight = Math.max(HEADER_H, height - Math.max(0, posY) - 8);
-            measuredH = Math.min(measuredH, availableHeight);
-            scroll = Math.clamp(PANEL_SCROLL.getOrDefault(category, 0f), 0f, maxScroll());
-            PANEL_SCROLL.put(category, scroll);
+            scroll = Math.clamp(savedScroll(), 0, maxScroll());
+            saveScroll();
         }
 
-        private float maxScroll() {
-            return Math.max(0f, body.contentHeight() - (measuredH - HEADER_H));
+        private int maxScroll() {
+            return Math.max(0, Math.round(body.contentHeight() - measuredH));
         }
 
-        void scrollBy(float amount) {
-            scroll = Math.clamp(scroll + amount, 0f, maxScroll());
-            PANEL_SCROLL.put(category, scroll);
+        void scrollBy(int amount) {
+            scroll = Math.clamp(scroll + amount, 0, maxScroll());
+            saveScroll();
             arrange(x, y, w, h);
         }
 
         void reveal(float rowTop, float rowBottom) {
-            float viewTop = y + HEADER_H;
-            float viewBottom = y + h;
-            if (rowTop < viewTop) {
-                scrollBy(rowTop - viewTop);
-            } else if (rowBottom > viewBottom) {
-                scrollBy(rowBottom - viewBottom);
-            }
+            if (rowTop < y + 4) scrollBy(Math.round(rowTop - y - 4));
+            else if (rowBottom > y + h - 4) scrollBy(Math.round(rowBottom - y - h + 4));
         }
 
         @Override
         public void update(float dt, double mouseX, double mouseY) {
-            children.get(0).update(dt, mouseX, mouseY);
-            boolean insideBody = contains(mouseX, mouseY) && mouseY >= y + HEADER_H;
-            body.update(dt, insideBody ? mouseX : -1, insideBody ? mouseY : -1);
+            boolean inside = contains(mouseX, mouseY);
+            body.update(dt, inside ? mouseX : -1, inside ? mouseY : -1);
         }
 
         @Override
         public void draw(GuiGraphics g) {
-            drawSelf(g);
-            children.get(0).draw(g);
-            if (h > HEADER_H) {
-                g.enableScissor(Math.round(x), Math.round(y + HEADER_H), Math.round(x + w), Math.round(y + h));
+            g.enableScissor(Math.round(x), Math.round(y), Math.round(x + w), Math.round(y + h));
+            try {
                 body.draw(g);
+            } finally {
                 g.disableScissor();
+            }
+            if (maxScroll() > 0) {
+                int trackHeight = Math.max(1, Math.round(h) - 8);
+                int thumbHeight = Math.min(trackHeight, Math.max(16,
+                        Math.round(trackHeight * h / body.contentHeight())));
+                int thumbY = Math.round(y) + 4 + Math.round((trackHeight - thumbHeight) * scroll / (float) maxScroll());
+                UiShapes.roundedRect(g, Math.round(x + w) + 2, thumbY, 2, thumbHeight, 1, mutedColor);
             }
         }
 
         @Override
         public boolean dispatchClick(double mouseX, double mouseY, int button) {
-            return contains(mouseX, mouseY) && mouseY >= y + HEADER_H
-                    && body.dispatchClick(mouseX, mouseY, button);
+            return contains(mouseX, mouseY) && body.dispatchClick(mouseX, mouseY, button);
         }
 
         private final class ScrollBody extends com.xybakaqaq.flowing.render.ui.Component {
             ScrollBody() {
-                dir(Axis.COLUMN);
-                align(Align.STRETCH);
+                dir(Axis.ROW);
+                align(Align.START);
+                gap(6);
             }
 
             float contentHeight() {
@@ -378,7 +868,7 @@ public class ClickGuiScreen extends UiScreen {
 
             @Override
             public void arrange(float x, float y, float w, float h) {
-                super.arrange(x, y - scroll, w, h);
+                super.arrange(Math.round(x), Math.round(y) - scroll, Math.round(w), Math.round(h));
             }
         }
     }
@@ -387,92 +877,70 @@ public class ClickGuiScreen extends UiScreen {
 
     private abstract class Row extends com.xybakaqaq.flowing.render.ui.Component {
         final Anim hover = new Anim(0);
+        private float hoverTime;
 
         Row(float height) {
             height(height);
         }
 
         @Override
+        public void arrange(float x, float y, float w, float h) {
+            super.arrange(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+        }
+
+        @Override
         protected void onUpdate(float dt, double mouseX, double mouseY) {
-            hover.set(contains(mouseX, mouseY) ? 1f : 0f);
+            boolean inside = contains(mouseX, mouseY);
+            hoverTime = inside ? hoverTime + dt : 0;
+            hover.set(inside ? 1f : 0f);
             hover.update(dt);
+        }
+
+        void hint(GuiGraphics g, String text) {
+            if (hoverTime >= 0.4f && isSettingsHover(this) && activeSlider == null && activeColor == null) {
+                tooltip(g, text, renderMouseX, renderMouseY);
+            }
         }
 
         void drawHover(GuiGraphics g) {
             if (hover.value() > 0.01f) {
-                g.fill(Math.round(x), Math.round(y), Math.round(x + w), Math.round(y + h),
-                        alpha(0x22FFFFFF, hover.value()));
+                UiShapes.roundedRect(g, x, y + 1, w, h - 2, 2f,
+                        alpha(hoverColor, hover.value()));
             }
         }
     }
 
-    private final class ModuleRow extends Row {
-        private final Module module;
-        private final Anim on;
+    private final class SectionRow extends Row {
+        private final String label;
 
-        ModuleRow(Module module) {
-            super(ROW_H);
-            this.module = module;
-            this.on = new Anim(module.isEnabled() ? 1f : 0f);
-        }
-
-        @Override
-        protected void onUpdate(float dt, double mouseX, double mouseY) {
-            super.onUpdate(dt, mouseX, mouseY);
-            on.set(module.isEnabled() ? 1f : 0f);
-            on.update(dt);
+        SectionRow(String label) {
+            super(18);
+            this.label = label;
         }
 
         @Override
         protected void drawSelf(GuiGraphics g) {
-            drawHover(g);
-            if (on.value() > 0.01f) {
-                g.fill(Math.round(x), Math.round(y), Math.round(x + w), Math.round(y + h),
-                        alpha(ENABLED_BG, on.value()));
-                g.fill(Math.round(x), Math.round(y), Math.round(x + 2), Math.round(y + h),
-                        alpha(ACCENT, on.value()));
-            }
-            drawText(g, module.getName(), x + 6, y, h, lerp(SUBTEXT, TEXT_COLOR, on.value()));
-            if (!module.getSettings().isEmpty()) {
-                drawTextRight(g, EXPANDED.contains(module) ? "-" : "+", x + w - 6, y, h, SUBTEXT);
-            }
-        }
-
-        @Override
-        protected boolean onClick(double mouseX, double mouseY, int button) {
-            if (button == 0) {
-                module.toggle();
-                if (module.getSettings().contains(expandedMode)) {
-                    expandedMode = null;
-                }
-                rebuild();
-            } else if (button == 1) {
-                if (!EXPANDED.remove(module)) {
-                    EXPANDED.add(module);
-                }
-                rebuild();
-            } else {
-                return false;
-            }
-            return true;
+            drawText(g, fitText(label.toUpperCase(Locale.ROOT), Math.round(w - 12)), x + 6, y, h, mutedColor);
         }
     }
 
     private final class GroupRow extends Row {
-        private final Module module;
+        private final Object owner;
         private final String group;
 
-        GroupRow(Module module, String group) {
-            super(ROW_H);
-            this.module = module;
+        GroupRow(Object owner, String group) {
+            super(18);
+            this.owner = owner;
             this.group = group;
         }
 
         @Override
         protected void drawSelf(GuiGraphics g) {
             drawHover(g);
-            boolean open = OPEN_GROUPS.getOrDefault(module, Set.of()).contains(group);
-            drawText(g, (open ? "- " : "+ ") + group, x + 6, y, h, TEXT_COLOR);
+            boolean open = !COLLAPSED_GROUPS.getOrDefault(owner, Set.of()).contains(group);
+            drawText(g, fitText(group.toUpperCase(Locale.ROOT), Math.round(w - 26)), x + 6, y, h, subtextColor);
+            drawTextRight(g, open ? "-" : "+", x + w - 6, y, h, mutedColor);
+            hint(g, group + (open ? "\nClick to collapse." : "\nClick to expand."));
         }
 
         @Override
@@ -480,9 +948,9 @@ public class ClickGuiScreen extends UiScreen {
             if (button != 0) {
                 return false;
             }
-            Set<String> open = OPEN_GROUPS.computeIfAbsent(module, key -> new HashSet<>());
-            if (!open.remove(group)) {
-                open.add(group);
+            Set<String> collapsed = COLLAPSED_GROUPS.computeIfAbsent(owner, key -> new HashSet<>());
+            if (!collapsed.remove(group)) {
+                collapsed.add(group);
             }
             rebuild();
             return true;
@@ -500,9 +968,11 @@ public class ClickGuiScreen extends UiScreen {
         @Override
         protected void drawSelf(GuiGraphics g) {
             drawHover(g);
-            drawText(g, setting.getName(), x + 12, y, h, SUBTEXT);
-            drawTextRight(g, setting.isEnabled() ? "ON" : "OFF", x + w - 6, y, h,
-                    setting.isEnabled() ? ACCENT : SUBTEXT);
+            drawText(g, fitText(setting.getName(), Math.round(w - 28)), x + 6, y, h, subtextColor);
+            int sx = Math.round(x + w - 16);
+            int sy = Math.round(y + (h - 10) / 2f);
+            drawCheckbox(g, sx, sy, setting.isEnabled());
+            hint(g, setting.getName() + (setting.isEnabled() ? ": On" : ": Off"));
         }
 
         @Override
@@ -527,12 +997,23 @@ public class ClickGuiScreen extends UiScreen {
         @Override
         protected void drawSelf(GuiGraphics g) {
             drawHover(g);
-            net.minecraft.client.gui.Font font = Minecraft.getInstance().font;
-            String value = fitText(setting.getValue(), Math.round(w / 2f - 12));
-            float valueRight = x + w - 6;
-            int labelWidth = Math.round(valueRight - font.width(value) - (x + 12) - 6);
-            drawText(g, fitText(setting.getName(), labelWidth), x + 12, y, h, SUBTEXT);
-            drawTextRight(g, value, valueRight, y, h, ACCENT);
+            int boxWidth = Math.max(38, Math.min(84, Math.round(w * 0.46f)));
+            int boxX = Math.round(x + w - boxWidth - 6);
+            int boxY = Math.round(y + (h - 16) / 2f);
+            boolean open = expandedMode == setting;
+            UiShapes.roundedRect(g, boxX, boxY, boxWidth, 16, 2, open ? selectedColor : sidebarColor);
+            UiShapes.thinOutline(g, boxX, boxY, boxWidth, 16, 2, open ? accentColor : edgeColor);
+            drawText(g, fitText(setting.getName(), Math.round(boxX - x - 10)), x + 6, y, h, subtextColor);
+            drawText(g, fitText(setting.getValue(), boxWidth - 18), boxX + 5, y, h, textColor);
+            int cx = boxX + boxWidth - 9;
+            int cy = Math.round(y + h / 2f);
+            float edgeY = cy + (open ? 1 : -1);
+            float tipY = cy + (open ? -1 : 1);
+            float stroke = Math.max(0.65f, UiShapes.lineThickness(g));
+            UiShapes.line(g, cx - 0.5f, edgeY, cx + 1.5f, tipY, stroke, mutedColor);
+            UiShapes.line(g, cx + 1.5f, tipY, cx + 3.5f, edgeY, stroke, mutedColor);
+            hint(g, setting.getName() + ": " + setting.getValue()
+                    + "\nLeft click to cycle. Right click to choose from the list.");
         }
 
         @Override
@@ -541,7 +1022,6 @@ public class ClickGuiScreen extends UiScreen {
                 if (!setting.getModes().isEmpty()) {
                     activeSlider = null;
                     activeColor = null;
-                    dragCat = null;
                     binding = null;
                     expandedMode = expandedMode == setting ? null : setting;
                     activeModeIndex = Math.max(0, setting.getModes().indexOf(setting.getValue()));
@@ -575,15 +1055,16 @@ public class ClickGuiScreen extends UiScreen {
         @Override
         protected void drawSelf(GuiGraphics g) {
             boolean selected = setting.is(mode);
-            if (selected) {
-                g.fill(Math.round(x + 8), Math.round(y), Math.round(x + w), Math.round(y + h), ENABLED_BG);
-                g.fill(Math.round(x + 8), Math.round(y), Math.round(x + 10), Math.round(y + h), ACCENT);
-            }
             drawHover(g);
-            if (index == activeModeIndex && hover.value() <= 0.01f) {
-                g.fill(Math.round(x + 10), Math.round(y), Math.round(x + w), Math.round(y + h), 0x11FFFFFF);
+            if (selected) {
+                UiShapes.roundedRect(g, x + 4, y + 1, w - 8, h - 2, 2f, selectedColor);
+                UiShapes.line(g, x + 7, y + 6, x + 7, y + h - 6, 0.7f, accentColor);
             }
-            drawText(g, fitText(mode, Math.round(w - 24)), x + 18, y, h, selected ? ACCENT : TEXT_COLOR);
+            if (!selected && index == activeModeIndex && hover.value() <= 0.01f) {
+                UiShapes.roundedRect(g, x + 4, y + 1, w - 8, h - 2, 2f, hoverColor);
+            }
+            drawText(g, fitText(mode, Math.round(w - 24)), x + 14, y, h, selected ? accentColor : subtextColor);
+            hint(g, mode);
         }
 
         @Override
@@ -618,25 +1099,34 @@ public class ClickGuiScreen extends UiScreen {
         private final NumberSetting setting;
 
         NumberRow(NumberSetting setting) {
-            super(ROW_H + 5);
+            super(28);
             this.setting = setting;
         }
 
         @Override
         protected void drawSelf(GuiGraphics g) {
             drawHover(g);
-            String value = String.format(Locale.ROOT, "%.2f", setting.getValue());
-            drawText(g, setting.getName(), x + 12, y, h - 4, SUBTEXT);
-            drawTextRight(g, value, x + w - 6, y, h - 4, ACCENT);
+            String value = String.format(Locale.ROOT, "%.2f", setting.getValue()).replaceAll("\\.?0+$", "");
+            int labelWidth = Math.round(w - 18) - font.width(value);
+            drawText(g, fitText(setting.getName(), labelWidth), x + 6, y, 18, subtextColor);
+            drawTextRight(g, value, x + w - 6, y, 18, textColor);
 
             double range = setting.getMax() - setting.getMin();
             float frac = range == 0 ? 0f : (float) ((setting.getValue() - setting.getMin()) / range);
             frac = Math.clamp(frac, 0f, 1f);
-            int tx = Math.round(x) + 8;
-            int tw = Math.round(w) - 16;
-            int ty = Math.round(y + h) - 4;
-            g.fill(tx, ty, tx + tw, ty + 2, 0x33FFFFFF);
-            g.fill(tx, ty, tx + Math.max(1, Math.round(tw * frac)), ty + 2, ACCENT);
+            int tx = Math.round(x + 6);
+            int tw = Math.max(1, Math.round(w - 12));
+            int ty = Math.round(y + h - 7);
+            UiShapes.line(g, tx, ty + 1, tx + tw, ty + 1, 0.8f, edgeColor);
+            if (frac > 0f) {
+                UiShapes.line(g, tx, ty + 1, tx + tw * frac, ty + 1, 0.8f, accentColor);
+            }
+            int knobX = tx + Math.round(tw * frac);
+            UiShapes.roundedShadow(g, knobX - 2.5f, ty - 1.5f, 5, 5, 2.5f, 1.5f, alpha(accentColor, 0.31f));
+            UiShapes.roundedRect(g, knobX - 2.5f, ty - 1.5f, 5, 5, 2.5f, accentColor);
+            UiShapes.thinOutline(g, knobX - 2.5f, ty - 1.5f, 5, 5, 2.5f,
+                    UiShapes.lerp(accentColor, 0xFFFFFFFF, 0.3f));
+            hint(g, setting.getName() + ": " + value);
         }
 
         @Override
@@ -650,7 +1140,7 @@ public class ClickGuiScreen extends UiScreen {
         }
 
         void applyAt(double mx) {
-            double frac = (mx - (x + 8)) / (w - 16.0);
+            double frac = (mx - (x + 6)) / Math.max(1.0, w - 12.0);
             frac = Math.clamp(frac, 0.0, 1.0);
             setting.setNumber(setting.getMin() + frac * (setting.getMax() - setting.getMin()));
         }
@@ -668,13 +1158,13 @@ public class ClickGuiScreen extends UiScreen {
         @Override
         protected void drawSelf(GuiGraphics g) {
             drawHover(g);
-            drawText(g, setting.getName(), x + 12, y, h, SUBTEXT);
-            int sw = 16;
-            int sh = 8;
-            int sx = Math.round(x + w) - 8 - sw;
-            int sy = Math.round(y) + (Math.round(h) - sh) / 2;
-            g.fill(sx - 1, sy - 1, sx + sw + 1, sy + sh + 1, 0xFF101014);
-            g.fill(sx, sy, sx + sw, sy + sh, 0xFF000000 | (setting.getColor() & 0xFFFFFF));
+            drawText(g, fitText(setting.getName(), Math.round(w - 30)), x + 6, y, h, subtextColor);
+            int sx = Math.round(x + w - 18);
+            int sy = Math.round(y + (h - 12) / 2f);
+            UiShapes.roundedRect(g, sx, sy, 12, 12, 2, edgeColor);
+            UiShapes.roundedRect(g, sx + 1, sy + 1, 10, 10, 1,
+                    0xFF000000 | (setting.getColor() & 0xFFFFFF));
+            hint(g, setting.getName() + "\nClick to edit the color.");
         }
 
         @Override
@@ -682,70 +1172,64 @@ public class ClickGuiScreen extends UiScreen {
             if (button != 0) {
                 return false;
             }
-            if (!OPEN_COLORS.remove(setting)) {
+            boolean opening = !OPEN_COLORS.remove(setting);
+            if (opening) {
                 OPEN_COLORS.add(setting);
             }
             rebuild();
+            if (opening && settingsPane != null) settingsPane.reveal(y + h, y + h + 72);
             return true;
         }
     }
 
     /** The expanded color picker: a saturation/value square + a hue strip, both drag-to-pick. */
     private final class ColorPickerRow extends Row {
-        private static final int CELL = 4;
-
         private final ColorSetting setting;
         private boolean dragHue;
 
         ColorPickerRow(ColorSetting setting) {
-            super(64);
+            super(72);
             this.setting = setting;
         }
 
         private float sqX() {
-            return x + 8;
+            return x + 6;
         }
 
         private float sqY() {
-            return y + 4;
+            return y + 5;
         }
 
         private float sqW() {
-            return w - 16;
+            return Math.max(1, w - 12);
         }
 
         private float sqH() {
-            return 40;
+            return 44;
         }
 
         private float hueY() {
-            return sqY() + sqH() + 6;
+            return sqY() + sqH() + 8;
         }
 
         @Override
         protected void drawSelf(GuiGraphics g) {
             float[] hsv = rgbToHsv(setting.getColor());
-            // saturation/value square, approximated with small solid cells
-            for (int cx = 0; cx < sqW(); cx += CELL) {
-                for (int cy = 0; cy < sqH(); cy += CELL) {
-                    int color = hsvToRgb(hsv[0], cx / sqW(), 1f - cy / sqH());
-                    g.fill(Math.round(sqX() + cx), Math.round(sqY() + cy),
-                            Math.round(sqX() + cx + CELL), Math.round(sqY() + cy + CELL), 0xFF000000 | color);
-                }
-            }
-            // hue strip, one solid column per 2 px
-            for (int i = 0; i < sqW(); i += 2) {
-                int color = hsvToRgb(i / sqW(), 1f, 1f);
-                g.fill(Math.round(sqX() + i), Math.round(hueY()), Math.round(sqX() + i + 2),
-                        Math.round(hueY() + 8), 0xFF000000 | color);
-            }
-            // markers
-            int mx = Math.round(sqX() + hsv[1] * sqW());
-            int my = Math.round(sqY() + (1f - hsv[2]) * sqH());
-            g.fill(mx - 2, my - 1, mx + 2, my + 1, 0xFFFFFFFF);
-            g.fill(mx - 1, my - 2, mx + 1, my + 2, 0xFFFFFFFF);
-            int hx = Math.round(sqX() + hsv[0] * sqW());
-            g.fill(hx - 1, Math.round(hueY()) - 1, hx + 1, Math.round(hueY() + 8) + 1, 0xFFFFFFFF);
+            int left = Math.round(sqX());
+            int top = Math.round(sqY());
+            int right = Math.round(sqX() + sqW());
+            int bottom = Math.round(sqY() + sqH());
+            UiShapes.colorSquare(g, left, top, right - left, bottom - top, 1, hsv[0]);
+            UiShapes.thinOutline(g, left, top, right - left, bottom - top, 1, 0x40FFFFFF);
+            UiShapes.hueStrip(g, left, hueY(), right - left, 7, 1);
+            int mx = Math.round(Math.clamp(sqX() + hsv[1] * sqW(), sqX() + 4, sqX() + sqW() - 4));
+            int my = Math.round(Math.clamp(sqY() + (1f - hsv[2]) * sqH(), sqY() + 4, sqY() + sqH() - 4));
+            UiShapes.thinOutline(g, mx - 4, my - 4, 8f, 8f, 4f, 0xB0000000);
+            UiShapes.thinOutline(g, mx - 3, my - 3, 6f, 6f, 3f, textColor);
+            int hx = Math.round(Math.clamp(sqX() + hsv[0] * sqW(), sqX() + 2, sqX() + sqW() - 2));
+            int hueTop = Math.round(hueY()) - 1;
+            UiShapes.roundedRect(g, hx - 2, hueTop, 4, 9, 2, sidebarColor);
+            UiShapes.thinOutline(g, hx - 2, hueTop, 4, 9, 2, textColor);
         }
 
         @Override
@@ -771,6 +1255,66 @@ public class ClickGuiScreen extends UiScreen {
         }
     }
 
+    private final class StringRow extends Row {
+        private final StringSetting setting;
+        private final EditBox editor;
+
+        StringRow(StringSetting setting) {
+            super(36);
+            this.setting = setting;
+            editor = new EditBox(font, 0, 0, 80, 12,
+                    Component.literal(setting.getName()));
+            editor.setBordered(false);
+            editor.setTextShadow(false);
+            editor.setTextColor(textColor);
+            editor.setFormatter((value, cursor) -> Nickname.originalSequence(
+                    FormattedCharSequence.forward(value, Style.EMPTY)));
+            editor.setMaxLength(setting.getMaxLength() * 2);
+            editor.setFilter(setting::isValid);
+            Nickname.renderOriginalText(() -> editor.setValue(setting.getValue()));
+            editor.setResponder(setting::setValue);
+            editor.setHint(Component.literal("Enter text"));
+        }
+
+        @Override
+        protected void onUpdate(float dt, double mouseX, double mouseY) {
+            super.onUpdate(dt, mouseX, mouseY);
+            if (!editor.isFocused() && !editor.getValue().equals(setting.getValue())) {
+                Nickname.renderOriginalText(() -> editor.setValue(setting.getValue()));
+            }
+        }
+
+        @Override
+        protected void drawSelf(GuiGraphics g) {
+            drawHover(g);
+            drawText(g, fitText(setting.getName(), Math.round(w - 12)), x + 6, y, 14, subtextColor);
+            UiShapes.roundedRect(g, x + 6, y + 16, w - 12, 18f, 2f, sidebarColor);
+            UiShapes.thinOutline(g, x + 6, y + 16, w - 12, 18f, 2f,
+                    editor.isFocused() ? accentColor : edgeColor);
+            Nickname.renderOriginalText(() -> {
+                editor.setTextColor(textColor);
+                editor.setX(Math.round(x + 10));
+                editor.setY(Math.round(y + 21));
+                editor.setWidth(Math.max(1, Math.round(w - 20)));
+                editor.render(g, renderMouseX, renderMouseY, renderPartialTick);
+            });
+            if (!editor.isFocused()) hint(g, setting.getName());
+        }
+
+        @Override
+        protected boolean onClick(double mouseX, double mouseY, int button) {
+            if (button != 0) return false;
+            clearTextEdit();
+            binding = null;
+            activeSlider = null;
+            activeColor = null;
+            activeText = this;
+            Nickname.withOriginalText(() -> editor.mouseClicked(mouseX, mouseY, button));
+            editor.setFocused(true);
+            return true;
+        }
+    }
+
     private final class BindRow extends Row {
         private final Module module;
 
@@ -782,60 +1326,83 @@ public class ClickGuiScreen extends UiScreen {
         @Override
         protected void drawSelf(GuiGraphics g) {
             drawHover(g);
-            drawText(g, "Bind", x + 12, y, h, SUBTEXT);
-            String key = binding == module ? "..." : keyName(module.getKey());
-            drawTextRight(g, key, x + w - 6, y, h, TEXT_COLOR);
+            drawText(g, "Bind", x + 6, y, h, mutedColor);
+            int modeWidth = modeChipWidth();
+            int available = Math.max(18, Math.round(w) - 42 - modeWidth - (modeWidth > 0 ? 4 : 0));
+            String key = fitText(binding == module ? "Press key" : keyName(module.getKey()), available - 10);
+            int chipWidth = Math.max(18, font.width(key) + 10);
+            int chipX = Math.round(x + w - 6) - modeWidth - (modeWidth > 0 ? 4 : 0) - chipWidth;
+            int chipY = Math.round(y + (h - 16) / 2f);
+            UiShapes.roundedRect(g, chipX, chipY, chipWidth, 16, 2,
+                    binding == module ? selectedColor : sidebarColor);
+            UiShapes.thinOutline(g, chipX, chipY, chipWidth, 16, 2,
+                    binding == module ? accentColor : edgeColor);
+            drawText(g, key, chipX + 5, y, h, binding == module ? accentColor : subtextColor);
+            if (module.supportsHoldBinding()) {
+                int modeX = modeChipX();
+                UiShapes.roundedRect(g, modeX, chipY, modeWidth, 16, 2, sidebarColor);
+                UiShapes.thinOutline(g, modeX, chipY, modeWidth, 16, 2, edgeColor);
+                String mode = module.getBindMode() == Module.BindMode.HOLD ? "Hold" : "Toggle";
+                drawText(g, fitText(mode, modeWidth - 10), modeX + 5, y, h, accentColor);
+            }
+            if (module.supportsHoldBinding() && renderMouseX >= modeChipX()) {
+                hint(g, (module.getBindMode() == Module.BindMode.HOLD
+                        ? "Hold: active while held; release to disable."
+                        : "Toggle: press once to enable, again to disable.")
+                        + "\nClick this box to switch the binding mode.");
+            } else {
+                hint(g, "Key: " + keyName(module.getKey())
+                        + "\nClick to bind a key. Press Escape to clear it."
+                        + (module.supportsHoldBinding() ? "" : "\nThis action supports Toggle only."));
+            }
+        }
+
+        private int modeChipWidth() {
+            return module.supportsHoldBinding() ? font.width("Toggle") + 10 : 0;
+        }
+
+        private int modeChipX() {
+            return Math.round(x + w - 6) - modeChipWidth();
         }
 
         @Override
         protected boolean onClick(double mouseX, double mouseY, int button) {
-            if (button != 0) {
-                return false;
+            if (button != 0) return false;
+            if (module.supportsHoldBinding() && mouseX >= modeChipX()
+                    && mouseX < x + w - 6 && mouseY >= y + 2 && mouseY < y + h - 2) {
+                binding = null;
+                module.setBindMode(module.getBindMode() == Module.BindMode.TOGGLE
+                        ? Module.BindMode.HOLD : Module.BindMode.TOGGLE);
+            } else {
+                activeSlider = null;
+                activeColor = null;
+                binding = module;
             }
-            binding = module;
             return true;
         }
     }
 
     // ---------- helpers ----------
 
-    private static String fitText(String text, int maxWidth) {
-        net.minecraft.client.gui.Font font = Minecraft.getInstance().font;
+    private String fitText(String text, int maxWidth) {
         if (font.width(text) <= maxWidth) {
             return text;
         }
-        int ellipsisWidth = font.width("...");
-        return maxWidth < ellipsisWidth ? "" : font.plainSubstrByWidth(text, maxWidth - ellipsisWidth) + "...";
+        int ellipsisWidth = font.width("…");
+        return maxWidth < ellipsisWidth ? "" : font.plainSubstrByWidth(text, maxWidth - ellipsisWidth) + "…";
     }
 
-    private static void drawText(GuiGraphics g, String text, float x, float y, float h, int color) {
-        net.minecraft.client.gui.Font font = Minecraft.getInstance().font;
-        g.drawString(font, text, Math.round(x), Math.round(y + (h - font.lineHeight) / 2f), color);
+    private void drawText(GuiGraphics g, String text, float x, float y, float h, int color) {
+        g.drawString(font, text, Math.round(x), Math.round(y + (h - font.lineHeight) / 2f), color, false);
     }
 
-    private static void drawTextRight(GuiGraphics g, String text, float right, float y, float h, int color) {
-        net.minecraft.client.gui.Font font = Minecraft.getInstance().font;
+    private void drawTextRight(GuiGraphics g, String text, float right, float y, float h, int color) {
         drawText(g, text, right - font.width(text), y, h, color);
     }
 
     private static int alpha(int color, float factor) {
         int a = Math.round((color >>> 24) * Math.clamp(factor, 0f, 1f));
         return (a << 24) | (color & 0xFFFFFF);
-    }
-
-    private static int lerp(int from, int to, float t) {
-        t = Math.clamp(t, 0f, 1f);
-        int a = lerpChannel(from, to, t, 24);
-        int r = lerpChannel(from, to, t, 16);
-        int g = lerpChannel(from, to, t, 8);
-        int b = lerpChannel(from, to, t, 0);
-        return (a << 24) | (r << 16) | (g << 8) | b;
-    }
-
-    private static int lerpChannel(int from, int to, float t, int shift) {
-        int f = (from >>> shift) & 0xFF;
-        int tt = (to >>> shift) & 0xFF;
-        return Math.round(f + (tt - f) * t);
     }
 
     private static float clamp01(float v) {

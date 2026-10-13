@@ -3,6 +3,7 @@ package com.xybakaqaq.flowing.utils.rotations;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.function.Function;
+import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
 import com.xybakaqaq.flowing.modules.impl.movement.Speed;
 import com.xybakaqaq.flowing.modules.impl.movement.Sprint;
@@ -11,8 +12,12 @@ import com.xybakaqaq.flowing.modules.impl.combat.Criticals;
 import com.xybakaqaq.flowing.modules.impl.combat.FakeLag;
 import com.xybakaqaq.flowing.modules.impl.combat.SuperKnockback;
 import com.xybakaqaq.flowing.modules.impl.player.InventoryHelper;
+import com.xybakaqaq.flowing.modules.impl.player.Scaffold;
+import com.xybakaqaq.flowing.modules.impl.render.ClickGUI;
+import com.xybakaqaq.flowing.modules.impl.render.FreeLook;
 import com.xybakaqaq.flowing.utils.combat.CombatTarget;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.Camera;
 import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
@@ -34,6 +39,41 @@ public final class RuntimeRotationHooks {
     private RuntimeRotationHooks() {}
 
     public static void install() {
+        FreeLook freeLook = ModuleManager.getInstance().getModule(FreeLook.class);
+        bind("freelook", "turn", value -> {
+            Object[] arguments = (Object[]) value;
+            return freeLook.turnCamera((Entity) arguments[0],
+                    ((Number) arguments[1]).doubleValue(), ((Number) arguments[2]).doubleValue());
+        });
+        bind("freelook", "detached", value -> {
+            Object[] arguments = (Object[]) value;
+            return freeLook.usesCamera((Camera) arguments[0]) ? true : arguments[1];
+        });
+        bind("freelook", "mirrored", value -> {
+            Object[] arguments = (Object[]) value;
+            return freeLook.usesCamera((Camera) arguments[0]) ? freeLook.isFrontView() : arguments[1];
+        });
+        bind("freelook", "yaw", value -> {
+            Object[] arguments = (Object[]) value;
+            return freeLook.usesCamera((Camera) arguments[0]) ? freeLook.getCameraYaw() : arguments[1];
+        });
+        bind("freelook", "pitch", value -> {
+            Object[] arguments = (Object[]) value;
+            return freeLook.usesCamera((Camera) arguments[0]) ? freeLook.getCameraPitch() : arguments[1];
+        });
+        bind("clickgui", "makeJump", value -> clearGuiInput((ClientInput) ((Object[]) value)[0]));
+        bind("clickgui", "afterInputEvent", value -> {
+            Object[] arguments = (Object[]) value;
+            if (arguments[1] == Minecraft.getInstance().player) clearGuiInput((ClientInput) arguments[2]);
+            return false;
+        });
+        bind("clickgui", "movementVector", value -> {
+            Object[] arguments = (Object[]) value;
+            ClientInput input = (ClientInput) arguments[0];
+            if (!ClickGUI.blocksMovementInput(input)) return arguments[1];
+            input.keyPresses = Input.EMPTY;
+            return Vec2.ZERO;
+        });
         bind(PLAYER, "preTick", RuntimeRotationHooks::preTick);
         bind(PLAYER, "postTick", RuntimeRotationHooks::postTick);
         bind(PLAYER, "preAiStep", value -> aiStep(value, true));
@@ -94,6 +134,14 @@ public final class RuntimeRotationHooks {
         System.getProperties().put("flowing.callback." + type + "." + method, callback);
     }
 
+    private static boolean clearGuiInput(ClientInput input) {
+        if (!ClickGUI.blocksMovementInput(input)) return false;
+        input.keyPresses = Input.EMPTY;
+        // The ClientInput field hook also writes ZERO back before movement is consumed.
+        input.getMoveVector();
+        return true;
+    }
+
     private static Object preTick(Object value) {
         LocalPlayer player = (LocalPlayer) value;
         Rotation rotation = RotationManager.getSentRotation();
@@ -146,16 +194,23 @@ public final class RuntimeRotationHooks {
 
     private static Object correctInput(Object value) {
         ClientInput input = (ClientInput) value;
+        Input guiKeys = ClickGUI.movementInput(input);
+        if (guiKeys != null) input.keyPresses = guiKeys;
+        if (ClickGUI.blocksMovementInput(input)) return Vec2.ZERO;
+        input.keyPresses = Velocity.reduceInput(input, input.keyPresses);
         Snapshot saved = MOTION.get().peek();
         Rotation rotation = RotationManager.getSentRotation();
-        if (saved == null || !saved.active || rotation == null
-                || RotationManager.getActiveMovementFix() != MovementFix.SILENT) {
-            return finishInput(input, input.getMoveVector());
-        }
-        Input keys = input.keyPresses;
+        LocalPlayer player = Minecraft.getInstance().player;
+        float viewYaw = saved != null && saved.active ? saved.yaw : player != null ? player.getYRot() : 0f;
+        Input keys = Scaffold.stabilizeInput(input, viewYaw);
+        input.keyPresses = keys;
         int forward = (keys.forward() ? 1 : 0) - (keys.backward() ? 1 : 0);
         int sideways = (keys.left() ? 1 : 0) - (keys.right() ? 1 : 0);
-        float angle = Mth.wrapDegrees(saved.yaw - rotation.yaw()) * Mth.DEG_TO_RAD;
+        if (saved == null || !saved.active || rotation == null
+                || RotationManager.getActiveMovementFix() != MovementFix.SILENT) {
+            return finishInput(input, new Vec2(sideways, forward).normalized());
+        }
+        float angle = Mth.wrapDegrees(viewYaw - rotation.yaw()) * Mth.DEG_TO_RAD;
         float sin = Mth.sin(angle);
         float cos = Mth.cos(angle);
         int x = Math.round(sideways * cos - forward * sin);
@@ -165,7 +220,11 @@ public final class RuntimeRotationHooks {
     }
 
     private static Vec2 finishInput(ClientInput input, Vec2 movement) {
-        Vec2 corrected = InvMove.correctInput(input, movement);
+        if (ClickGUI.blocksMovementInput(input)) {
+            input.keyPresses = Input.EMPTY;
+            return Vec2.ZERO;
+        }
+        Vec2 corrected = ClickGUI.ownsMovementInput() ? movement : InvMove.correctInput(input, movement);
         Criticals.correctInput(input);
         Speed.correctInput(input, corrected);
         Velocity.correctInput(input);

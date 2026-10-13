@@ -10,12 +10,14 @@ import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.LivingEntity;
 
+import com.xybakaqaq.flowing.config.ClientSettings;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.impl.render.HUD;
 import com.xybakaqaq.flowing.render.ui.GlassPanel;
 import com.xybakaqaq.flowing.render.ui.Draggable;
 import com.xybakaqaq.flowing.render.ui.UiShapes;
 import com.xybakaqaq.flowing.utils.combat.CombatTarget;
+import com.xybakaqaq.flowing.modules.impl.misc.Nickname;
 
 /** A draggable target card, controlled by HUD and composed from shared UI surfaces. */
 public final class TargetHUD {
@@ -60,10 +62,7 @@ public final class TargetHUD {
         long now = System.nanoTime();
         float dt = lastNanos == 0 ? 1f / 60f : Math.min(0.1f, (now - lastNanos) / 1.0e9f);
         lastNanos = now;
-        LivingEntity target = CombatTarget.resolve(hud.targetHudDistance());
-        if (target == null && chatOpen) {
-            target = mc.player;
-        }
+        LivingEntity target = chatOpen ? mc.player : CombatTarget.resolveHud();
         boolean present = target != null;
         if (present) {
             if (target != displayTarget) {
@@ -89,11 +88,11 @@ public final class TargetHUD {
             healthDisplay = approach(healthDisplay, cachedFraction, dt, 16f);
         }
         drag.update(g, W, H);
-        draw(g, mc.font, hud.blurStrength());
+        draw(g, ClientSettings.getInstance().font(), hud.blurStrength());
     }
 
     private static void capture(LivingEntity target) {
-        cachedName = target.getName().getString();
+        cachedName = Nickname.displayName(target.getName().getString());
         float health = target.getHealth();
         float maximum = Math.max(1f, target.getMaxHealth());
         cachedFraction = Math.clamp(health / maximum, 0f, 1f);

@@ -3,6 +3,7 @@ package com.xybakaqaq.flowing.modules;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 import org.lwjgl.glfw.GLFW;
 
@@ -14,6 +15,8 @@ import com.xybakaqaq.flowing.modules.settings.Setting;
 import com.xybakaqaq.flowing.render.hud.Notification;
 
 public abstract class Module {
+    public enum BindMode { TOGGLE, HOLD }
+
     protected static final Minecraft mc = Minecraft.getInstance();
 
     private final String name;
@@ -22,16 +25,26 @@ public abstract class Module {
     private final List<Setting<?>> settings = new ArrayList<>();
     private boolean enabled;
     private int key = GLFW.GLFW_KEY_UNKNOWN;
+    private BindMode bindMode;
+    private final BindMode defaultBindMode;
+    private boolean bindHeld;
+    private boolean enabledBeforeHold;
 
     protected Module(String name, String description, Category category) {
         this(name, description, category, GLFW.GLFW_KEY_UNKNOWN);
     }
 
     protected Module(String name, String description, Category category, int key) {
+        this(name, description, category, key, BindMode.TOGGLE);
+    }
+
+    protected Module(String name, String description, Category category, int key, BindMode bindMode) {
         this.name = name;
         this.description = description;
         this.category = category;
         this.key = key;
+        this.bindMode = Objects.requireNonNull(bindMode);
+        this.defaultBindMode = this.bindMode;
     }
 
     public String getName() {
@@ -66,13 +79,68 @@ public abstract class Module {
     }
 
     public void setKey(int key) {
+        if (key != GLFW.GLFW_KEY_UNKNOWN && (key < GLFW.GLFW_KEY_SPACE || key > GLFW.GLFW_KEY_LAST)) {
+            throw new IllegalArgumentException("Invalid module key: " + key);
+        }
+        if (this.key == key) return;
+        onBindReleased();
         this.key = key;
         ConfigManager.requestSave();
     }
 
-    /** Called when the module's keybind is pressed. Toggles by default; override for other actions. */
+    public BindMode getBindMode() {
+        return bindMode;
+    }
+
+    public BindMode getDefaultBindMode() {
+        return defaultBindMode;
+    }
+
+    public boolean supportsHoldBinding() {
+        return true;
+    }
+
+    public void setBindMode(BindMode mode) {
+        Objects.requireNonNull(mode);
+        if (!supportsHoldBinding()) mode = BindMode.TOGGLE;
+        if (bindMode == mode) return;
+        onBindReleased();
+        bindMode = mode;
+        ConfigManager.requestSave();
+    }
+
+    /** A held activation is temporary and must not become a startup enabled state. */
+    public boolean isPersistentlyEnabled() {
+        return enabled && !bindHeld;
+    }
+
+    /** Called once per physical press; key repeats never retrigger a binding. */
     public void onBindPressed() {
-        toggle();
+        if (bindMode == BindMode.TOGGLE || !supportsHoldBinding()) {
+            toggle();
+            return;
+        }
+        if (bindHeld) return;
+        enabledBeforeHold = enabled;
+        bindHeld = true;
+        try {
+            setEnabledState(true, false, false);
+        } catch (RuntimeException | Error failure) {
+            bindHeld = false;
+            throw failure;
+        }
+    }
+
+    public void onBindReleased() {
+        if (!bindHeld) return;
+        bindHeld = false;
+        try {
+            setEnabledState(false, enabledBeforeHold, false);
+        } catch (RuntimeException | Error failure) {
+            bindHeld = true;
+            throw failure;
+        }
+        enabledBeforeHold = false;
     }
 
     /**
@@ -84,6 +152,18 @@ public abstract class Module {
     }
 
     public void setEnabled(boolean enabled) {
+        boolean held = bindHeld;
+        bindHeld = false;
+        try {
+            setEnabledState(enabled, true, true);
+            if (held) ConfigManager.requestSave();
+        } catch (RuntimeException | Error failure) {
+            bindHeld = held;
+            throw failure;
+        }
+    }
+
+    private void setEnabledState(boolean enabled, boolean persist, boolean notify) {
         if (this.enabled == enabled) {
             return;
         }
@@ -105,8 +185,8 @@ public abstract class Module {
             }
             throw failure;
         }
-        ConfigManager.requestSave();
-        Notification.moduleChanged(this, enabled);
+        if (persist) ConfigManager.requestSave();
+        if (notify) Notification.moduleChanged(this, enabled);
     }
 
     public void toggle() {

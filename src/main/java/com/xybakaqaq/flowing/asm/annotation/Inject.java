@@ -54,6 +54,8 @@ public @interface Inject {
      * "prop-receiver:key" wraps a zero-argument instance invocation and passes
      * Object[]{invocationReceiver, originalValue} instead. "prop-observe:key"
      * observes without cancelling the method.
+     * "prop-argument:key" replaces {@link #callbackArg} at the method head,
+     * passing Object[]{targetReceiver, originalArgument} to a JDK Function.
      * Empty = callback mode off.
      */
     String callback() default "";

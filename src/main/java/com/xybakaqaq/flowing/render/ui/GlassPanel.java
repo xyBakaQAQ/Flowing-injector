@@ -9,7 +9,6 @@ import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.platform.DepthTestFunction;
-import com.mojang.blaze3d.platform.Window;
 import com.mojang.blaze3d.shaders.ShaderType;
 import com.mojang.blaze3d.shaders.UniformType;
 import com.mojang.blaze3d.systems.GpuDevice;
@@ -22,29 +21,26 @@ import com.mojang.blaze3d.vertex.VertexFormat;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.render.TextureSetup;
-import net.minecraft.client.gui.render.state.BlitRenderState;
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.resources.ResourceLocation;
-import org.joml.Matrix3x2f;
-import org.joml.Vector2f;
 import org.lwjgl.system.MemoryStack;
 
 import com.xybakaqaq.flowing.utils.system.FileLogger;
+import com.xybakaqaq.flowing.config.ClientSettings;
 
 /**
- * A reusable frosted card. Its blur is rendered into private quarter-resolution targets,
+ * A reusable frosted card. Its blur is rendered into private half-resolution targets,
  * shared by all cards submitted through the same frame's GuiGraphics. The game framebuffer
  * is only sampled; blur is composited inside each card instead of changing the world view.
  */
 public final class GlassPanel {
-    private static final int DOWNSAMPLE = 4;
+    private static final int DOWNSAMPLE = 2;
     private static final ResourceLocation BLUR_TEXTURE = ResourceLocation.fromNamespaceAndPath("flowing", "ui/glass_blur");
     private static final ResourceLocation VERTEX_SHADER = ResourceLocation.fromNamespaceAndPath("flowing", "ui/glass_quad");
     private static final ResourceLocation FRAGMENT_SHADER = ResourceLocation.fromNamespaceAndPath("flowing", "ui/glass_blur");
     private static final RenderPipeline HORIZONTAL = pipeline("horizontal", true);
     private static final RenderPipeline VERTICAL = pipeline("vertical", false);
+    private static final RenderPipeline PREFILTER = pipeline("prefilter", false);
 
     // The hot-injection archive is not a Minecraft resource pack. Supply the shader source
     // directly to the GPU pipeline cache, including after a resource reload clears that cache.
@@ -60,23 +56,40 @@ public final class GlassPanel {
     private static final String FRAGMENT_SOURCE = """
             #version 150
             uniform sampler2D InSampler;
+            #ifndef PREFILTER
             layout(std140) uniform BlurInfo {
                 vec4 BlurParameters;
             };
+            #endif
             in vec2 texCoord;
             out vec4 fragColor;
+            vec3 sampleAt(vec2 uv) {
+                vec2 halfTexel = 0.5 / vec2(textureSize(InSampler, 0));
+                return texture(InSampler, clamp(uv, halfTexel, vec2(1.0) - halfTexel)).rgb;
+            }
             void main() {
                 vec2 size = vec2(textureSize(InSampler, 0));
+            #ifdef PREFILTER
+                // Average the source footprint before reducing resolution. This removes
+                // shimmer from thin geometry even when the game target uses nearest filtering.
+                vec2 offset = 0.5 / size;
+                vec3 color = sampleAt(texCoord + vec2(-offset.x, -offset.y));
+                color += sampleAt(texCoord + vec2(offset.x, -offset.y));
+                color += sampleAt(texCoord + vec2(-offset.x, offset.y));
+                color += sampleAt(texCoord + offset);
+                color *= 0.25;
+            #else
             #ifdef HORIZONTAL
                 vec2 stepSize = vec2(BlurParameters.x / size.x, 0.0);
             #else
-                vec2 stepSize = vec2(0.0, BlurParameters.x * BlurParameters.y / size.y);
+                vec2 stepSize = vec2(0.0, BlurParameters.x / size.y);
             #endif
-                vec3 color = texture(InSampler, texCoord).rgb * 0.227027;
-                color += texture(InSampler, texCoord + stepSize * 1.384615).rgb * 0.316216;
-                color += texture(InSampler, texCoord - stepSize * 1.384615).rgb * 0.316216;
-                color += texture(InSampler, texCoord + stepSize * 3.230769).rgb * 0.070270;
-                color += texture(InSampler, texCoord - stepSize * 3.230769).rgb * 0.070270;
+                vec3 color = sampleAt(texCoord) * 0.227027;
+                color += sampleAt(texCoord + stepSize * 1.384615) * 0.316216;
+                color += sampleAt(texCoord - stepSize * 1.384615) * 0.316216;
+                color += sampleAt(texCoord + stepSize * 3.230769) * 0.070270;
+                color += sampleAt(texCoord - stepSize * 3.230769) * 0.070270;
+            #endif
                 fragColor = vec4(color, 1.0);
             }
             """;
@@ -90,15 +103,29 @@ public final class GlassPanel {
     }
 
     public static void draw(GuiGraphics g, int x, int y, int width, int height, float opacity, float strength) {
+        draw(g, x, y, width, height, 6, opacity, strength);
+    }
+
+    public static void draw(GuiGraphics g, int x, int y, int width, int height, int radius,
+                            float opacity, float strength) {
+        if (!ClientSettings.getInstance().background()) return;
         float alpha = Math.max(0.0f, Math.min(1.0f, opacity));
-        if (width <= 0 || height <= 0 || alpha <= 0.0f) {
+        if (width <= 0 || height <= 0 || !Float.isFinite(alpha) || alpha <= 0.0f) {
             return;
         }
-        int radius = UiShapes.clampRadius(width, height, 4);
+        int r = UiShapes.clampRadius(width, height, radius);
+        UiShapes.roundedShadow(g, x, y + 1f, width, height, r, 2.5f, UiShapes.alpha(0x28000000, alpha));
         if (strength > 0.0f && Float.isFinite(strength) && capture(g, strength)) {
-            drawBackdrop(g, x, y, width, height, radius, alpha);
+            // Blur, tint and rim share one coverage mask; layered masks darken the outer edge.
+            if (RoundedUiRenderer.glass(g, blur.getTextureView(), x, y, width, height, r, alpha,
+                    0xDE1A2029, 0xEC11151D)) {
+                return;
+            }
         }
-        UiShapes.roundedRect(g, x, y, width, height, radius, UiShapes.alpha(0xC0181818, alpha));
+        UiShapes.roundedGradient(g, x, y, width, height, r,
+                UiShapes.alpha(0xDE1A2029, alpha), UiShapes.alpha(0xEC11151D, alpha));
+        UiShapes.roundedOutlineGradient(g, x, y, width, height, r, 1f,
+                UiShapes.alpha(0x30D4E3FF, alpha), UiShapes.alpha(0x10D4E3FF, alpha));
     }
 
     private static RenderPipeline pipeline(String name, boolean horizontal) {
@@ -107,11 +134,15 @@ public final class GlassPanel {
                 .withVertexShader(VERTEX_SHADER)
                 .withFragmentShader(FRAGMENT_SHADER)
                 .withSampler("InSampler")
-                .withUniform("BlurInfo", UniformType.UNIFORM_BUFFER)
                 .withVertexFormat(DefaultVertexFormat.POSITION, VertexFormat.Mode.QUADS)
                 .withDepthTestFunction(DepthTestFunction.NO_DEPTH_TEST)
                 .withDepthWrite(false)
                 .withCull(false);
+        if (name.equals("prefilter")) {
+            builder.withShaderDefine("PREFILTER");
+        } else {
+            builder.withUniform("BlurInfo", UniformType.UNIFORM_BUFFER);
+        }
         if (horizontal) {
             builder.withShaderDefine("HORIZONTAL");
         }
@@ -134,7 +165,8 @@ public final class GlassPanel {
         }
         try {
             GpuDevice device = RenderSystem.getDevice();
-            if (!device.precompilePipeline(HORIZONTAL, GlassPanel::shaderSource).isValid()
+            if (!device.precompilePipeline(PREFILTER, GlassPanel::shaderSource).isValid()
+                    || !device.precompilePipeline(HORIZONTAL, GlassPanel::shaderSource).isValid()
                     || !device.precompilePipeline(VERTICAL, GlassPanel::shaderSource).isValid()) {
                 throw new IllegalStateException("Glass blur shader is unavailable");
             }
@@ -146,9 +178,12 @@ public final class GlassPanel {
             } else {
                 blur.resize(width, height);
             }
-            blur.setStrength(strength);
+            // Blur is measured in framebuffer pixels. GUI scale changes UI size, not the
+            // world's sampling footprint; multiplying it made large-scale GUIs overblurred.
+            blur.setStrength(Math.clamp(strength, 0f, 10f) / DOWNSAMPLE);
             try {
-                pass(HORIZONTAL, source.getColorTextureView(), blur.horizontal);
+                pass(PREFILTER, source.getColorTextureView(), blur.vertical);
+                pass(HORIZONTAL, blur.vertical.getColorTextureView(), blur.horizontal);
                 pass(VERTICAL, blur.horizontal.getColorTextureView(), blur.vertical);
             } finally {
                 // Restore the game's viewport without drawing or clearing it. Closing the
@@ -179,42 +214,10 @@ public final class GlassPanel {
             pass.setVertexBuffer(0, RenderSystem.getQuadVertexBuffer());
             pass.setIndexBuffer(indexBuffer, indices.type());
             pass.bindSampler("InSampler", input);
-            pass.setUniform("BlurInfo", blur.parameters);
+            if (pipeline != PREFILTER) {
+                pass.setUniform("BlurInfo", blur.parameters);
+            }
             pass.drawIndexed(0, 0, 6, 1);
-        }
-    }
-
-    private static void drawBackdrop(GuiGraphics g, int x, int y, int width, int height, int radius, float opacity) {
-        // GUI blits support tinted dynamic textures. Clip that same rectangle into
-        // rounded strips so source UVs stay continuous across the corners.
-        if (height > radius * 2) {
-            backdropStrip(g, x, y, width, height, x, y + radius, width, height - radius * 2, opacity);
-        }
-        for (int row = 0; row < radius; row++) {
-            int inset = UiShapes.cornerInset(radius, row);
-            backdropStrip(g, x, y, width, height, x + inset, y + row, width - inset * 2, 1, opacity);
-            backdropStrip(g, x, y, width, height, x + inset, y + height - row - 1, width - inset * 2, 1, opacity);
-        }
-    }
-
-    private static void backdropStrip(GuiGraphics g, int x, int y, int width, int height,
-                                      int clipX, int clipY, int clipWidth, int clipHeight, float opacity) {
-        Vector2f topLeft = g.pose().transformPosition(x, y, new Vector2f());
-        Vector2f bottomRight = g.pose().transformPosition(x + width, y + height, new Vector2f());
-        Window window = Minecraft.getInstance().getWindow();
-        // Match GuiRenderer's floating-point projection instead of its rounded GUI bounds.
-        float projectionWidth = (float) window.getWidth() / window.getGuiScale();
-        float projectionHeight = (float) window.getHeight() / window.getGuiScale();
-        g.enableScissor(clipX, clipY, clipX + clipWidth, clipY + clipHeight);
-        try {
-            g.submitGuiElementRenderState(new BlitRenderState(RenderPipelines.GUI_TEXTURED,
-                    TextureSetup.singleTexture(blur.getTextureView()), new Matrix3x2f(g.pose()),
-                    x, y, x + width, y + height,
-                    topLeft.x / projectionWidth, bottomRight.x / projectionWidth,
-                    1.0f - topLeft.y / projectionHeight, 1.0f - bottomRight.y / projectionHeight,
-                    UiShapes.alpha(0xFFFFFFFF, opacity), g.peekScissorStack()));
-        } finally {
-            g.disableScissor();
         }
     }
 
@@ -247,7 +250,7 @@ public final class GlassPanel {
             }
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 ByteBuffer data = stack.malloc(16);
-                data.putFloat(strength).putFloat(1.0f / DOWNSAMPLE).putFloat(0.0f).putFloat(0.0f).flip();
+                data.putFloat(strength).putFloat(0.0f).putFloat(0.0f).putFloat(0.0f).flip();
                 RenderSystem.getDevice().createCommandEncoder().writeToBuffer(parameters.slice(), data);
             }
             lastStrength = strength;

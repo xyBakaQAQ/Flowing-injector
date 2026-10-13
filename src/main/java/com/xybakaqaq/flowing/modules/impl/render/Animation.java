@@ -33,14 +33,12 @@ public class Animation extends Module {
     private final ModeSetting mode = addSetting(new ModeSetting("Mode", "Sigma", "Sigma", "Old", "Astra", "Slide", "Swank"));
     private final BooleanSetting axes = addSetting(new BooleanSetting("Axes", false));
     private final BooleanSetting autoBlock = addSetting(new BooleanSetting("Autoblock", false));
-    private final NumberSetting autoBlockRange = addSetting(new NumberSetting("Range", 4.5, 1.0, 6.0, 0.1));
     private final NumberSetting itemX = addSetting(new NumberSetting("Item X", 0.0, -1.0, 1.0, 0.01));
     private final NumberSetting itemY = addSetting(new NumberSetting("Item Y", 0.0, -1.0, 1.0, 0.01));
     private final NumberSetting itemZ = addSetting(new NumberSetting("Item Z", 0.0, -1.0, 1.0, 0.01));
 
     public Animation() {
         super("Animation", "Legacy sword block animations (right-click)", Category.RENDER);
-        autoBlockRange.visibleWhen(autoBlock::isEnabled);
     }
 
     public String mode() {
@@ -63,10 +61,6 @@ public class Animation extends Module {
         return autoBlock.isEnabled();
     }
 
-    public double autoBlockRange() {
-        return autoBlockRange.getValue();
-    }
-
     /** @return whether {@code stack} is a weapon the block pose applies to (sword, or axe when enabled). */
     public boolean isWeapon(ItemStack stack) {
         return stack.is(ItemTags.SWORDS) || (axes.isEnabled() && stack.is(ItemTags.AXES));
@@ -83,7 +77,7 @@ public class Animation extends Module {
         }
         Module module = ModuleManager.getInstance().getModule(Animation.class);
         boolean auto = module instanceof Animation animation && animation.autoBlock()
-                && CombatTarget.has(animation.autoBlockRange());
+                && CombatTarget.resolveHud() != null;
         if (!mc.options.keyUse.isDown() && !auto) {
             return false;
         }

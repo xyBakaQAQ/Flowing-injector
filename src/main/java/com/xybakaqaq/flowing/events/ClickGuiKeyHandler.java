@@ -26,6 +26,7 @@ public final class ClickGuiKeyHandler {
         int action = (Integer) args[3];
         Minecraft mc = Minecraft.getInstance();
         if (window != mc.getWindow().getWindow()) return false;
+        ModuleBindHandler.onKey(key, action);
         if (consumedKey != GLFW.GLFW_KEY_UNKNOWN && key == consumedKey) {
             if (action == GLFW.GLFW_RELEASE) {
                 consumedKey = GLFW.GLFW_KEY_UNKNOWN;
@@ -37,11 +38,13 @@ public final class ClickGuiKeyHandler {
         if (module == null || key == GLFW.GLFW_KEY_UNKNOWN || key != module.getKey()
                 || action != GLFW.GLFW_PRESS || mc.getOverlay() != null) return false;
         // Allow the current bind to be assigned to another module in the GUI.
-        if (mc.screen instanceof ClickGuiScreen screen && screen.isBindingKey()) return false;
+        if (mc.screen instanceof ClickGuiScreen screen
+                && (screen.isBindingKey() || screen.isTextInputFocused())) return false;
         consumedKey = key;
         KeyMapping.set(InputConstants.getKey(key, scanCode), false);
         if (mc.screen instanceof ClickGuiScreen) mc.setScreen(null);
         else module.onBindPressed();
+        ModuleBindHandler.tick();
         return true;
     }
 }

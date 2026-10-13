@@ -17,6 +17,7 @@ import com.xybakaqaq.flowing.modules.impl.combat.SuperKnockback;
 import com.xybakaqaq.flowing.modules.impl.combat.Teams;
 import com.xybakaqaq.flowing.modules.impl.combat.Trigger;
 import com.xybakaqaq.flowing.modules.impl.combat.Velocity;
+import com.xybakaqaq.flowing.modules.impl.misc.Nickname;
 import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
 import com.xybakaqaq.flowing.modules.impl.movement.Speed;
 import com.xybakaqaq.flowing.modules.impl.movement.Sprint;
@@ -28,12 +29,15 @@ import com.xybakaqaq.flowing.modules.impl.player.Scaffold;
 import com.xybakaqaq.flowing.modules.impl.render.Animation;
 import com.xybakaqaq.flowing.modules.impl.render.BlockHighlight;
 import com.xybakaqaq.flowing.modules.impl.render.Camera;
+import com.xybakaqaq.flowing.modules.impl.render.Chams;
 import com.xybakaqaq.flowing.modules.impl.render.Chat;
 import com.xybakaqaq.flowing.modules.impl.render.ClickGUI;
 import com.xybakaqaq.flowing.modules.impl.render.Crosshair;
 import com.xybakaqaq.flowing.modules.impl.render.ESP;
 import com.xybakaqaq.flowing.modules.impl.render.FullBright;
+import com.xybakaqaq.flowing.modules.impl.render.FreeLook;
 import com.xybakaqaq.flowing.modules.impl.render.HUD;
+import com.xybakaqaq.flowing.modules.impl.render.HideArmor;
 import com.xybakaqaq.flowing.modules.impl.render.Keystrokes;
 
 public class ModuleManager {
@@ -59,6 +63,7 @@ public class ModuleManager {
         register(new Animation());
         register(new Keystrokes());
         register(new ESP());
+        register(new Chams());
         register(new AntiBots());
         register(new Trigger());
         register(new AimAssist());
@@ -75,6 +80,9 @@ public class ModuleManager {
         register(new Eagle());
         register(new InventoryHelper());
         register(new Camera());
+        register(new HideArmor());
+        register(new FreeLook());
+        register(new Nickname());
         modulesByCategory.replaceAll((category, group) -> List.copyOf(group));
     }
 

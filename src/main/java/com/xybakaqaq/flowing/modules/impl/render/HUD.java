@@ -7,16 +7,16 @@ import java.util.List;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 
+import com.xybakaqaq.flowing.config.ClientSettings;
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
-import com.xybakaqaq.flowing.modules.settings.NumberSetting;
 import com.xybakaqaq.flowing.render.hud.Notification;
 
 /**
  * HUD overlay module. Renders the list of enabled modules in the top-right
- * corner of the screen and controls its target card and notifications.
+ * corner of the screen and controls its target card, keybind list, armor and notifications.
  * Driven from ClientEvents via RenderGuiEvent.Post after injection.
  */
 public class HUD extends Module {
@@ -25,11 +25,12 @@ public class HUD extends Module {
     private static final int TEXT_COLOR = 0xFFFFFFFF;
     private static final int BACKGROUND_COLOR = 0x90000000;
 
-    private final BooleanSetting background = addSetting(new BooleanSetting("Background", true));
+    private final BooleanSetting arrayList = addSetting(new BooleanSetting("ArrayList", true));
     private final BooleanSetting notifications = addSetting(new BooleanSetting("Notifications", true));
-    private final NumberSetting blurStrength = addSetting(new NumberSetting("BlurStrength", 2.0, 0.0, 10.0, 0.5));
     private final BooleanSetting targetHud = addSetting(new BooleanSetting("TargetHUD", true));
-    private final NumberSetting targetDistance = addSetting(new NumberSetting("TargetDistance", 6.0, 1.0, 10.0, 1.0));
+    private final BooleanSetting keyList = addSetting(new BooleanSetting("KeyList", true));
+    private final BooleanSetting armorHud = addSetting(new BooleanSetting("ArmorHUD", true));
+    private final BooleanSetting scoreboard = addSetting(new BooleanSetting("Scoreboard", true));
     private static final Comparator<Entry> WIDTH_ORDER = Comparator.comparingInt((Entry entry) -> entry.width).reversed();
     private final List<Entry> entries = new ArrayList<>();
     private final List<Entry> enabledEntries = new ArrayList<>();
@@ -46,18 +47,16 @@ public class HUD extends Module {
     }
 
     public HUD() {
-        super("HUD", "Shows module list, target card and notifications", Category.RENDER);
-        blurStrength.visibleWhen(() -> targetHud.isEnabled() || notifications.isEnabled());
-        targetDistance.inGroup("TargetHUD").visibleWhen(targetHud::isEnabled);
+        super("HUD", "Shows module list, target card, keybinds, armor, scoreboard and notifications", Category.RENDER);
         setEnabled(true); // enabled by default
     }
 
     public void render(GuiGraphics guiGraphics) {
-        if (!isEnabled() || mc.options.hideGui || mc.player == null) {
+        if (!isEnabled() || !showsArrayList() || mc.options.hideGui || mc.player == null) {
             return;
         }
 
-        Font font = mc.font;
+        Font font = ClientSettings.getInstance().font();
         if (entries.isEmpty()) {
             for (Module module : ModuleManager.getInstance().getModules()) entries.add(new Entry(module));
         }
@@ -86,13 +85,17 @@ public class HUD extends Module {
         int rightEdge = mc.getWindow().getGuiScaledWidth() - MARGIN;
         int y = MARGIN;
         for (Entry entry : enabledEntries) {
-            if (background.isEnabled()) {
+            if (background()) {
                 guiGraphics.fill(rightEdge - entry.width - 2, y - 1, rightEdge + 2,
                         y + font.lineHeight + 1, BACKGROUND_COLOR);
             }
             guiGraphics.drawString(font, entry.name, rightEdge - entry.width, y, TEXT_COLOR);
             y += font.lineHeight + LINE_SPACING;
         }
+    }
+
+    public boolean showsArrayList() {
+        return arrayList.isEnabled();
     }
 
     public boolean showsNotifications() {
@@ -103,12 +106,24 @@ public class HUD extends Module {
         return targetHud.isEnabled();
     }
 
-    public double targetHudDistance() {
-        return targetDistance.getValue();
+    public boolean showsKeyList() {
+        return keyList.isEnabled();
+    }
+
+    public boolean showsArmorHud() {
+        return armorHud.isEnabled();
+    }
+
+    public boolean showsScoreboard() {
+        return scoreboard.isEnabled();
+    }
+
+    public boolean background() {
+        return ClientSettings.getInstance().background();
     }
 
     public float blurStrength() {
-        return blurStrength.getValue().floatValue();
+        return ClientSettings.getInstance().blurStrength();
     }
 
     @Override

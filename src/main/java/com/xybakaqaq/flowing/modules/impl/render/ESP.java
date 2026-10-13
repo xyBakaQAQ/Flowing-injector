@@ -6,19 +6,26 @@ import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
+import com.xybakaqaq.flowing.modules.settings.ColorSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.Setting;
 import com.xybakaqaq.flowing.utils.combat.TargetUtils;
 
+import net.minecraft.ChatFormatting;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.scores.PlayerTeam;
 
 /** Screen-space boxes or vanilla glowing entity outlines, using the same target selection. */
 public class ESP extends Module {
     private static final double MAX_DISTANCE_SQUARED = 64.0 * 64.0;
     private final ModeSetting mode = addSetting(new ModeSetting("Mode", "2D", "2D", "Glow"));
+    private final BooleanSetting teamColor = addSetting(new BooleanSetting("TeamColor", true));
+    private final ColorSetting playerColor = addSetting(new ColorSetting("PlayerColor", 0xFFFF4040));
+    private final ColorSetting hostileColor = addSetting(new ColorSetting("HostileColor", 0xFFFFA030));
+    private final ColorSetting animalColor = addSetting(new ColorSetting("AnimalColor", 0xFF54C85A));
     private final BooleanSetting fill = addSetting(new BooleanSetting("Fill", false));
     private final BooleanSetting name = addSetting(new BooleanSetting("Name", true));
     private final BooleanSetting healthBar = addSetting(new BooleanSetting("HealthBar", true));
@@ -30,6 +37,9 @@ public class ESP extends Module {
 
     public ESP() {
         super("ESP", "Highlight entities with 2D boxes or glowing outlines", Category.RENDER);
+        for (Setting<?> setting : new Setting<?>[]{teamColor, playerColor, hostileColor, animalColor}) {
+            setting.inGroup("Colors");
+        }
         for (Setting<?> setting : new Setting<?>[]{fill, name, healthBar, healthText, distance}) {
             setting.inGroup("2D").visibleWhen(this::is2D);
         }
@@ -68,11 +78,20 @@ public class ESP extends Module {
         return true;
     }
 
-    /** Keep the existing entity-type colors for boxes and glowing outlines. */
+    /** Both render modes share custom colors, with player team colors taking precedence. */
     public static int entityColor(Entity entity) {
-        if (entity instanceof Player) return 0xFFFF4040;
-        if (entity instanceof Enemy) return 0xFFFFA030;
-        if (entity instanceof Animal) return 0xFF54C85A;
+        ESP esp = ModuleManager.getInstance().getModule(ESP.class);
+        if (entity instanceof Player player) {
+            if (esp != null && esp.teamColor.isEnabled()) {
+                PlayerTeam team = player.getTeam();
+                ChatFormatting formatting = team == null ? null : team.getColor();
+                Integer rgb = formatting == null ? null : formatting.getColor();
+                if (rgb != null) return 0xFF000000 | (rgb & 0xFFFFFF);
+            }
+            return esp == null ? 0xFFFF4040 : esp.playerColor.getColor();
+        }
+        if (entity instanceof Enemy) return esp == null ? 0xFFFFA030 : esp.hostileColor.getColor();
+        if (entity instanceof Animal) return esp == null ? 0xFF54C85A : esp.animalColor.getColor();
         return 0xFFFFFFFF;
     }
 

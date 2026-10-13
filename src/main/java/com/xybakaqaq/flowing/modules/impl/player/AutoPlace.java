@@ -36,6 +36,7 @@ public class AutoPlace extends Module {
 
     public AutoPlace() {
         super("AutoPlace", "Automatically places blocks on new faces", Category.PLAYER);
+        minCps.linkMaximum(maxCps);
     }
 
     @Override

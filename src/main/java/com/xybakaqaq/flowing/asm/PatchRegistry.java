@@ -18,6 +18,10 @@ public final class PatchRegistry {
             resident("LevelRendererPatch"),
             optional("LightTexturePatch"),
             optional("ChatComponentPatch"),
+            resident("FontPatch"),
+            resident("StringSplitterPatch"),
+            resident("AbstractClientPlayerPatch"),
+            resident("PlayerInfoPatch"),
             resident("CameraPatch"),
             resident("GameRendererPatch"),
             resident("ConnectionPatch"),
@@ -27,7 +31,10 @@ public final class PatchRegistry {
             resident("ItemInHandRendererPatch"),
             resident("LocalPlayerPatch"),
             resident("KeyboardInputPatch"),
+            resident("ClientInputPatch"),
+            resident("ClientHooksPatch"),
             resident("KeyboardHandlerPatch"),
+            resident("EntityTurnPatch"),
             resident("GuiPatch")
     );
 

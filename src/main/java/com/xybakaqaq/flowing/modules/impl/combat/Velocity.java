@@ -6,10 +6,15 @@ import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
+import com.xybakaqaq.flowing.modules.impl.player.Scaffold;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
+import com.xybakaqaq.flowing.utils.combat.CombatTarget;
 import com.xybakaqaq.flowing.utils.combat.JumpResetState;
+import com.xybakaqaq.flowing.utils.combat.TargetUtils;
+import com.xybakaqaq.flowing.utils.rotations.Rotation;
+import com.xybakaqaq.flowing.utils.rotations.RotationManager;
 import net.minecraft.ReportedException;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
@@ -24,6 +29,7 @@ import net.minecraft.network.protocol.common.ClientboundPingPacket;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundChunkBatchFinishedPacket;
 import net.minecraft.network.protocol.game.ClientboundChunkBatchStartPacket;
+import net.minecraft.network.protocol.game.ClientboundDamageEventPacket;
 import net.minecraft.network.protocol.game.ClientboundDebugSamplePacket;
 import net.minecraft.network.protocol.game.ClientboundDeleteChatPacket;
 import net.minecraft.network.protocol.game.ClientboundDisguisedChatPacket;
@@ -39,17 +45,21 @@ import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.network.protocol.game.ClientboundStartConfigurationPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Input;
+import net.minecraft.world.phys.Vec3;
 
 /**
- * JumpReset requests a vanilla sprint jump; Lag defers incoming gameplay and Ping after local knockback.
+ * JumpReset requests a sprint jump, Reduce attacks after knockback, and Lag defers incoming traffic.
  * Hooks stay installed, so toggling never retransforms packet classes.
  */
 public final class Velocity extends Module {
     private static final int MAX_QUEUED_PACKETS = 512;
+    private static final int DAMAGE_WINDOW_TICKS = 10;
     private static final ThreadLocal<Boolean> REPLAYING = ThreadLocal.withInitial(() -> false);
 
-    private final ModeSetting mode = addSetting(new ModeSetting("Mode", "JumpReset", "JumpReset", "Lag"));
+    private final ModeSetting mode = addSetting(new ModeSetting("Mode", "JumpReset", "JumpReset", "Reduce", "Lag"));
     private final NumberSetting chance = addSetting(new NumberSetting("Chance", 100, 0, 100, 1));
     private final BooleanSetting byHits = addSetting(new BooleanSetting("JumpByReceivedHits", false));
     private final NumberSetting minHits = addSetting(new NumberSetting("MinHitsUntilJump", 2, 0, 10, 1));
@@ -61,11 +71,20 @@ public final class Velocity extends Module {
     private final NumberSetting lagTimeMax = addSetting(new NumberSetting("LagTimeMax", 5, 1, 20, 1));
     private final BooleanSetting lagJumpReset = addSetting(new BooleanSetting("LagJumpReset", false));
     private final BooleanSetting considerExplosion = addSetting(new BooleanSetting("ConsiderExplosion", true));
+    private final NumberSetting minAttackCount = addSetting(new NumberSetting("MinAttackCount", 3, 0, 20, 1));
+    private final NumberSetting maxAttackCount = addSetting(new NumberSetting("MaxAttackCount", 3, 0, 20, 1));
+    private final NumberSetting reduceHorizontal = addSetting(new NumberSetting("Horizontal", 0.6, 0, 1, 0.05));
+    private final NumberSetting reduceVertical = addSetting(new NumberSetting("Vertical", 1, 0, 1, 0.05));
     private final JumpResetState state = new JumpResetState();
     private LocalPlayer session;
     private int hitsUntilJump, ticksUntilJump;
     private int lastInputTick = Integer.MIN_VALUE;
     private String lastMode = "JumpReset";
+    private int damageTick = Integer.MIN_VALUE;
+    private LivingEntity reduceTarget;
+    private int remainingReduceAttacks;
+    private int reduceUntilTick;
+    private boolean reduceForwardInput;
 
     // All incoming-thread state is published by the client under this lock. Packet handlers
     // never inspect player/world state on Netty; even the local entity id is a cached value.
@@ -87,13 +106,19 @@ public final class Velocity extends Module {
     private long drainSerial;
 
     public Velocity() {
-        super("Velocity", "Reduces knockback using sprint jump resets or delayed incoming packets", Category.COMBAT);
+        super("Velocity", "Reduces knockback using jump resets, attack reduction or delayed packets", Category.COMBAT);
+        minHits.linkMaximum(maxHits);
+        minTicks.linkMaximum(maxTicks);
+        lagTimeMin.linkMaximum(lagTimeMax);
+        minAttackCount.linkMaximum(maxAttackCount);
         for (var setting : getSettings()) {
             if (setting == mode) continue;
             boolean lagSetting = setting == lagTimeMin || setting == lagTimeMax
                     || setting == lagJumpReset || setting == considerExplosion;
-            setting.inGroup(lagSetting ? "Lag" : "JumpReset")
-                    .visibleWhen(() -> mode.is(lagSetting ? "Lag" : "JumpReset"));
+            boolean reduceSetting = setting == minAttackCount || setting == maxAttackCount
+                    || setting == reduceHorizontal || setting == reduceVertical;
+            String group = lagSetting ? "Lag" : reduceSetting ? "Reduce" : "JumpReset";
+            setting.inGroup(group).visibleWhen(() -> mode.is(group));
         }
         minHits.visibleWhen(() -> mode.is("JumpReset") && byHits.isEnabled());
         maxHits.visibleWhen(() -> mode.is("JumpReset") && byHits.isEnabled());
@@ -127,6 +152,75 @@ public final class Velocity extends Module {
         state.reset();
         lastInputTick = Integer.MIN_VALUE;
         randomizeCooldown();
+        resetReduce();
+    }
+
+    private void resetReduce() {
+        damageTick = Integer.MIN_VALUE;
+        reduceTarget = null;
+        remainingReduceAttacks = 0;
+        reduceUntilTick = 0;
+        reduceForwardInput = false;
+    }
+
+    @Override
+    public boolean runsBeforeTick() {
+        return true;
+    }
+
+    @Override
+    public void onTick() {
+        if (!mode.is("Reduce")) return;
+        reduceForwardInput = false;
+        if (remainingReduceAttacks <= 0 || !canReduce() || mc.player.tickCount > reduceUntilTick
+                || CombatTarget.resolveHud() != reduceTarget || !canAttackReduceTarget(reduceTarget)) {
+            reduceTarget = null;
+            remainingReduceAttacks = 0;
+            return;
+        }
+        Vec3 beforeAttack = mc.player.getDeltaMovement();
+        mc.player.setSprinting(false);
+        mc.gameMode.attack(mc.player, reduceTarget);
+        mc.player.swing(InteractionHand.MAIN_HAND);
+        Vec3 movement = mc.player.getDeltaMovement();
+        // Vanilla can already slow the attacker by 0.6. Apply only the remaining reduction,
+        // retaining that prediction rather than multiplying twice or restoring old velocity.
+        double limit = beforeAttack.horizontalDistance() * reduceHorizontal.getValue();
+        double current = movement.horizontalDistance();
+        double horizontal = current > limit && current > 0 ? limit / current : 1;
+        mc.player.setDeltaMovement(movement.multiply(horizontal, reduceVertical.getValue(), horizontal));
+        remainingReduceAttacks--;
+        reduceForwardInput = true;
+    }
+
+    private boolean canReduce() {
+        if (session != mc.player || mc.player == null || mc.level == null || mc.gameMode == null
+                || mc.screen != null || !mc.isWindowActive() || mc.getOverlay() != null
+                || !mc.player.isAlive() || mc.player.isSpectator() || mc.player.isPassenger()
+                || mc.player.getAbilities().flying || mc.player.isFallFlying()
+                || mc.player.isUsingItem() || mc.player.isHandsBusy()) return false;
+        Scaffold scaffold = ModuleManager.getInstance().getModule(Scaffold.class);
+        return scaffold == null || !scaffold.isEnabled();
+    }
+
+    private boolean canAttackReduceTarget(LivingEntity target) {
+        if (target == null || target.level() != mc.level || mc.level.getEntity(target.getId()) != target
+                || !TargetUtils.isValid(target) || !mc.player.hasLineOfSight(target)) return false;
+        double reach = Math.min(3.0, mc.player.entityInteractionRange());
+        Vec3 start = mc.player.getEyePosition();
+        Rotation rotation = RotationManager.getSentRotation();
+        if (rotation == null) rotation = Rotation.player();
+        Vec3 end = start.add(Vec3.directionFromRotation(rotation.pitch(), rotation.yaw()).scale(reach));
+        return target.getBoundingBox().contains(start) || target.getBoundingBox().clip(start, end).isPresent();
+    }
+
+    /** Apply Reduce's brief forward request before silent movement rotations are transformed. */
+    public static Input reduceInput(ClientInput input, Input keys) {
+        Velocity module = ModuleManager.getInstance().getModule(Velocity.class);
+        if (module == null || !module.isEnabled() || !module.mode.is("Reduce")
+                || !module.reduceForwardInput || !module.canReduce() || input != mc.player.input) return keys;
+        module.reduceForwardInput = false;
+        return new Input(true, false, keys.left(), keys.right(), keys.jump(), keys.shift(), keys.sprint());
     }
 
     private void randomizeCooldown() {
@@ -142,10 +236,26 @@ public final class Velocity extends Module {
     /** Called after vanilla handles the motion packet, on the client thread. */
     public static void observeMotion(ClientboundSetEntityMotionPacket packet) {
         Velocity module = ModuleManager.getInstance().getModule(Velocity.class);
-        if (module == null || !module.isEnabled() || !module.mode.is("JumpReset")
+        if (module == null || !mc.isSameThread() || !module.isEnabled()
                 || mc.player == null || packet.getId() != mc.player.getId()) return;
-        if (module.session != mc.player) module.reset();
-        module.state.observeMotion(packet.getXa(), packet.getYa(), packet.getZa());
+        synchronized (module.queueLock) {
+            if (!module.synchronizeSession()) return;
+        }
+        if (module.mode.is("JumpReset")) {
+            module.state.observeMotion(packet.getXa(), packet.getYa(), packet.getZa());
+        } else if (module.mode.is("Reduce")) {
+            boolean damaged = module.damageTick != Integer.MIN_VALUE
+                    && mc.player.tickCount - module.damageTick >= 0
+                    && mc.player.tickCount - module.damageTick <= DAMAGE_WINDOW_TICKS;
+            module.resetReduce();
+            if (!damaged || !module.canReduce()
+                    || packet.getXa() == 0 && packet.getYa() == 0 && packet.getZa() == 0) return;
+            LivingEntity target = CombatTarget.resolveHud();
+            if (!module.canAttackReduceTarget(target)) return;
+            module.reduceTarget = target;
+            module.remainingReduceAttacks = sample(module.minAttackCount, module.maxAttackCount);
+            module.reduceUntilTick = mc.player.tickCount + 20;
+        }
     }
 
     /** Runs after KeyboardInput.tick, before vanilla processes jumping. No key bindings are held. */
@@ -222,10 +332,6 @@ public final class Velocity extends Module {
         if (module == null) return;
         synchronized (module.queueLock) {
             if (!module.synchronizeSession()) return;
-            if (!module.lastMode.equals(module.mode.getValue())) {
-                module.reset();
-                module.lastMode = module.mode.getValue();
-            }
             module.publishLagSettings();
             if (!module.lagActive) {
                 module.flushQueue(false);
@@ -245,6 +351,13 @@ public final class Velocity extends Module {
         if (module == null || !mc.isSameThread()) return;
         synchronized (module.queueLock) {
             if (!module.synchronizeSession()) return;
+            if (module.mode.is("Reduce") && module.mustFlush(packet)) {
+                module.resetReduce();
+            } else if (module.isEnabled() && module.mode.is("Reduce")
+                    && packet instanceof ClientboundDamageEventPacket damage
+                    && damage.entityId() == mc.player.getId() && mc.player.isAlive()) {
+                module.damageTick = mc.player.tickCount;
+            }
             module.publishLagSettings();
             if (!module.lagActive && !REPLAYING.get()) module.flushQueue(false);
         }
@@ -316,9 +429,14 @@ public final class Velocity extends Module {
 
     /** Must run on the client with queueLock held; a queue never crosses listener/player/world identities. */
     private boolean synchronizeSession() {
+        if (!lastMode.equals(mode.getValue())) {
+            reset();
+            lastMode = mode.getValue();
+        }
         ClientPacketListener listener = mc.getConnection();
         if (listener != ownerListener || mc.player != ownerPlayer || mc.level != ownerLevel) {
             clearLag();
+            resetReduce();
             ownerListener = listener;
             ownerConnection = listener != null ? listener.getConnection() : null;
             ownerPlayer = mc.player;
@@ -329,6 +447,7 @@ public final class Velocity extends Module {
         }
         if (!sameSession()) {
             clearLag();
+            resetReduce();
             lagActive = false;
             return false;
         }
