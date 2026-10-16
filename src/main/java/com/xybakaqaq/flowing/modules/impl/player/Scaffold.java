@@ -132,7 +132,8 @@ public class Scaffold extends Module {
             lastSilentSelection = silentSelection;
         }
         if (mc.player == null || mc.level == null || mc.gameMode == null || mc.getConnection() == null
-                || mc.screen != null || mc.player.isSpectator() || mc.player.isPassenger()
+                || mc.screen != null || !mc.isWindowActive() || mc.getOverlay() != null
+                || mc.player.isSpectator() || mc.player.isPassenger()
                 || mc.player.getAbilities().flying || mc.player.isInWater() || mc.player.isInLava()
                 || mc.player.isFallFlying() || mc.player.isUsingItem() || mc.options.keyAttack.isDown()) {
             releaseSneak();
@@ -319,7 +320,7 @@ public class Scaffold extends Module {
         Vec3 direction = movementDirection().normalize().scale(0.3);
         AABB support = mc.player.getBoundingBox().move(direction.x, -0.55, direction.z).deflate(0.05, 0, 0.05);
         if (mc.level.noCollision(mc.player, support)) {
-            mc.options.keyShift.setDown(true);
+            KeyUtil.forceAutomaticSneak(mc, this);
             forcingSneak = true;
         } else releaseSneak();
     }
@@ -335,7 +336,7 @@ public class Scaffold extends Module {
 
     private void releaseSneak() {
         if (!forcingSneak || mc.options == null) return;
-        mc.options.keyShift.setDown(KeyUtil.isPhysicalKeyPressed(mc, mc.options.keyShift));
+        KeyUtil.releaseAutomaticSneak(mc, this);
         forcingSneak = false;
     }
 

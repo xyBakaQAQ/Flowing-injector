@@ -102,6 +102,21 @@ public final class GlassPanel {
     private GlassPanel() {
     }
 
+    /** Release the private targets during client rollback or shutdown. */
+    public static void close() {
+        if (!RenderSystem.isOnRenderThread()) {
+            Minecraft.getInstance().execute(GlassPanel::close);
+            return;
+        }
+        capturedFrame = null;
+        captured = false;
+        blurUnavailable = false;
+        if (blur != null) {
+            blur = null;
+            Minecraft.getInstance().getTextureManager().release(BLUR_TEXTURE);
+        }
+    }
+
     public static void draw(GuiGraphics g, int x, int y, int width, int height, float opacity, float strength) {
         draw(g, x, y, width, height, 6, opacity, strength);
     }
@@ -153,6 +168,11 @@ public final class GlassPanel {
         if (blurUnavailable) {
             return false;
         }
+        if (blur != null && blur.closed) {
+            blur = null;
+            capturedFrame = null;
+            captured = false;
+        }
         if (capturedFrame == g) {
             return captured;
         }
@@ -173,8 +193,14 @@ public final class GlassPanel {
             int width = Math.max(1, (source.width + DOWNSAMPLE - 1) / DOWNSAMPLE);
             int height = Math.max(1, (source.height + DOWNSAMPLE - 1) / DOWNSAMPLE);
             if (blur == null) {
-                blur = new BlurTexture(width, height);
-                mc.getTextureManager().register(BLUR_TEXTURE, blur);
+                BlurTexture created = new BlurTexture(width, height);
+                try {
+                    mc.getTextureManager().register(BLUR_TEXTURE, created);
+                    blur = created;
+                } catch (RuntimeException | Error failure) {
+                    created.close();
+                    throw failure;
+                }
             } else {
                 blur.resize(width, height);
             }
@@ -227,19 +253,24 @@ public final class GlassPanel {
         private final TextureTarget vertical;
         private final GpuBuffer parameters;
         private float lastStrength = Float.NaN;
+        private boolean closed;
 
         private BlurTexture(int width, int height) {
             horizontal = new TextureTarget("Flowing glass horizontal", width, height, false);
-            vertical = new TextureTarget("Flowing glass vertical", width, height, false);
-            horizontal.setFilterMode(FilterMode.LINEAR);
-            vertical.setFilterMode(FilterMode.LINEAR);
             try {
-                parameters = RenderSystem.getDevice().createBuffer(() -> "Flowing glass blur strength",
-                        GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, 16);
-            } catch (RuntimeException exception) {
+                vertical = new TextureTarget("Flowing glass vertical", width, height, false);
+                try {
+                    horizontal.setFilterMode(FilterMode.LINEAR);
+                    vertical.setFilterMode(FilterMode.LINEAR);
+                    parameters = RenderSystem.getDevice().createBuffer(() -> "Flowing glass blur strength",
+                            GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, 16);
+                } catch (RuntimeException | Error failure) {
+                    vertical.destroyBuffers();
+                    throw failure;
+                }
+            } catch (RuntimeException | Error failure) {
                 horizontal.destroyBuffers();
-                vertical.destroyBuffers();
-                throw exception;
+                throw failure;
             }
             updateView();
         }
@@ -273,11 +304,19 @@ public final class GlassPanel {
 
         @Override
         public void close() {
-            parameters.close();
-            horizontal.destroyBuffers();
-            vertical.destroyBuffers();
-            texture = null;
-            textureView = null;
+            if (closed) return;
+            closed = true;
+            try {
+                parameters.close();
+            } finally {
+                try {
+                    horizontal.destroyBuffers();
+                } finally {
+                    vertical.destroyBuffers();
+                    texture = null;
+                    textureView = null;
+                }
+            }
         }
     }
 }

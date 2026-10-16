@@ -1,8 +1,5 @@
 package com.xybakaqaq.flowing.modules.impl.render;
 
-import java.util.HashMap;
-import java.util.Map;
-
 import org.lwjgl.glfw.GLFW;
 
 import com.mojang.blaze3d.platform.InputConstants;
@@ -13,18 +10,17 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.player.Input;
-import net.neoforged.neoforge.client.settings.KeyConflictContext;
 
 import com.xybakaqaq.flowing.render.gui.ClickGuiScreen;
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
+import com.xybakaqaq.flowing.utils.input.KeyUtil;
 
 /**
  * Opens the ClickGUI. Bound to Right Shift by default; pressing the bind opens
  * the screen instead of toggling the module.
  */
 public class ClickGUI extends Module {
-    private static final Map<Integer, Integer> SCAN_CODE_KEYS = new HashMap<>();
     private static LocalPlayer closingPlayer;
     private static ClientLevel closingLevel;
     // View state lives only in this process; reopening rebuilds layout without replacing the screen.
@@ -99,41 +95,6 @@ public class ClickGUI extends Module {
 
     private static boolean physicalDown(KeyMapping mapping) {
         // Keep the player's modifier rules, while bypassing only the inactive GUI conflict context.
-        if (mapping.isUnbound() || !mapping.getKeyModifier().isActive(KeyConflictContext.IN_GAME)) return false;
-        InputConstants.Key key = mapping.getKey();
-        int code = key.getValue();
-        long window = mc.getWindow().getWindow();
-        return switch (key.getType()) {
-            case KEYSYM -> knownKey(code) && InputConstants.isKeyDown(window, code);
-            case MOUSE -> code >= GLFW.GLFW_MOUSE_BUTTON_1 && code <= GLFW.GLFW_MOUSE_BUTTON_LAST
-                    && GLFW.glfwGetMouseButton(window, code) == GLFW.GLFW_PRESS;
-            case SCANCODE -> {
-                int keyCode = SCAN_CODE_KEYS.computeIfAbsent(code, ClickGUI::keyForScanCode);
-                yield keyCode != GLFW.GLFW_KEY_UNKNOWN && InputConstants.isKeyDown(window, keyCode);
-            }
-        };
-    }
-
-    private static int keyForScanCode(int scanCode) {
-        if (scanCode < 0) return GLFW.GLFW_KEY_UNKNOWN;
-        for (int key = GLFW.GLFW_KEY_SPACE; key <= GLFW.GLFW_KEY_LAST; key++) {
-            if (knownKey(key) && GLFW.glfwGetKeyScancode(key) == scanCode) return key;
-        }
-        return GLFW.GLFW_KEY_UNKNOWN;
-    }
-
-    /** GLFW has gaps between its key constants; avoid polling those invalid values. */
-    private static boolean knownKey(int key) {
-        return key == GLFW.GLFW_KEY_SPACE || key == GLFW.GLFW_KEY_APOSTROPHE
-                || key >= GLFW.GLFW_KEY_COMMA && key <= GLFW.GLFW_KEY_9
-                || key == GLFW.GLFW_KEY_SEMICOLON || key == GLFW.GLFW_KEY_EQUAL
-                || key >= GLFW.GLFW_KEY_A && key <= GLFW.GLFW_KEY_RIGHT_BRACKET
-                || key == GLFW.GLFW_KEY_GRAVE_ACCENT
-                || key >= GLFW.GLFW_KEY_WORLD_1 && key <= GLFW.GLFW_KEY_WORLD_2
-                || key >= GLFW.GLFW_KEY_ESCAPE && key <= GLFW.GLFW_KEY_END
-                || key >= GLFW.GLFW_KEY_CAPS_LOCK && key <= GLFW.GLFW_KEY_PAUSE
-                || key >= GLFW.GLFW_KEY_F1 && key <= GLFW.GLFW_KEY_F25
-                || key >= GLFW.GLFW_KEY_KP_0 && key <= GLFW.GLFW_KEY_KP_EQUAL
-                || key >= GLFW.GLFW_KEY_LEFT_SHIFT && key <= GLFW.GLFW_KEY_MENU;
+        return KeyUtil.isPhysicalKeyPressed(mc, mapping);
     }
 }

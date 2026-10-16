@@ -13,6 +13,7 @@ import com.xybakaqaq.flowing.utils.rotations.RuntimeRotationHooks;
 import com.xybakaqaq.flowing.render.hud.Notification;
 import com.xybakaqaq.flowing.render.hud.Chat;
 import com.xybakaqaq.flowing.render.ui.UiFont;
+import com.xybakaqaq.flowing.render.ui.GlassPanel;
 
 /**
  * Initializes the hot-injected client and registers its game event listeners.
@@ -51,6 +52,7 @@ public final class EventManager {
     public static void unregister() {
         ChamsRenderer.close();
         UiFont.close();
+        GlassPanel.close();
         ModuleBindHandler.clear();
         FreeLook.clearRuntime();
         if (nickname != null) nickname.clearRuntime();

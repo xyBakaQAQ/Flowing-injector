@@ -83,6 +83,7 @@ public final class RenderUtils {
     public static void drawBlockHighlight(RenderLevelStageEvent.AfterLevel event, BlockPos pos, int argb,
                                           boolean fill, boolean throughWalls) {
         Minecraft mc = Minecraft.getInstance();
+        if (mc.options.hideGui) return;
         Vec3 cam = event.getCamera().getPosition();
         AABB box = new AABB(pos).inflate(0.002).move(-cam.x, -cam.y, -cam.z);
         float r = ((argb >> 16) & 0xFF) / 255f;
@@ -118,7 +119,8 @@ public final class RenderUtils {
         ESP_ENTRIES.clear();
         Minecraft mc = Minecraft.getInstance();
         Module module = ModuleManager.getInstance().getModule(ESP.class);
-        if (!(module instanceof ESP esp) || !module.isEnabled() || !esp.is2D() || mc.level == null || mc.player == null) {
+        if (!(module instanceof ESP esp) || !module.isEnabled() || !esp.is2D() || mc.level == null
+                || mc.player == null || mc.options.hideGui) {
             return;
         }
 
@@ -178,6 +180,11 @@ public final class RenderUtils {
 
     /** Draws the captured ESP boxes. Called from the GUI render event. */
     public static void renderEsp(GuiGraphics g) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.level == null || mc.options.hideGui) {
+            ESP_ENTRIES.clear();
+            return;
+        }
         Module module = ModuleManager.getInstance().getModule(ESP.class);
         if (!(module instanceof ESP esp) || !module.isEnabled() || !esp.is2D() || ESP_ENTRIES.isEmpty()) {
             return;

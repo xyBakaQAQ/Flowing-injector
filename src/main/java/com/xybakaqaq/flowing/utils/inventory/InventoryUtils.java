@@ -110,18 +110,27 @@ public final class InventoryUtils {
 
     public static int getBestToolSlot(Player player, BlockState state, boolean includeSword) {
         int bestSlot = player.getInventory().getSelectedSlot();
-        double bestScore = getToolScore(player, player.getInventory().getItem(bestSlot), state, includeSword);
+        ItemStack selected = player.getInventory().getItem(bestSlot);
+        boolean bestCanHarvest = canHarvest(selected, state, includeSword);
+        double bestScore = getToolScore(player, selected, state, includeSword);
 
         for (int slot = 0; slot < 9; slot++) {
             ItemStack stack = player.getInventory().getItem(slot);
+            boolean canHarvest = canHarvest(stack, state, includeSword);
             double score = getToolScore(player, stack, state, includeSword);
-            if (score > bestScore) {
+            if (canHarvest && !bestCanHarvest || canHarvest == bestCanHarvest && score > bestScore) {
+                bestCanHarvest = canHarvest;
                 bestScore = score;
                 bestSlot = slot;
             }
         }
 
         return bestSlot;
+    }
+
+    private static boolean canHarvest(ItemStack stack, BlockState state, boolean includeSword) {
+        return (includeSword || !stack.is(ItemTags.SWORDS))
+                && (!state.requiresCorrectToolForDrops() || stack.isCorrectToolForDrops(state));
     }
 
     public static int getEnchantmentLevel(Player player, ItemStack stack, ResourceKey<Enchantment> enchantmentKey) {
@@ -147,7 +156,7 @@ public final class InventoryUtils {
 
     private static double getToolScore(Player player, ItemStack stack, BlockState state, boolean includeSword) {
         if (stack.isEmpty()) {
-            return 1.0D;
+            return state.requiresCorrectToolForDrops() ? 0.3D : 1.0D;
         }
 
         if (!includeSword && stack.is(ItemTags.SWORDS)) {
@@ -155,15 +164,12 @@ public final class InventoryUtils {
         }
 
         double speed = stack.getDestroySpeed(state);
-        if (speed <= 1.0D) {
-            return speed;
+        if (speed > 1.0D) {
+            int efficiencyLevel = getEnchantmentLevel(player, stack, Enchantments.EFFICIENCY);
+            if (efficiencyLevel > 0) speed += (efficiencyLevel * efficiencyLevel) + 1.0D;
         }
 
-        int efficiencyLevel = getEnchantmentLevel(player, stack, Enchantments.EFFICIENCY);
-        if (efficiencyLevel > 0) {
-            speed += (efficiencyLevel * efficiencyLevel) + 1.0D;
-        }
-
-        return speed;
+        // Vanilla divides progress by 100 for an unsuitable tool, versus 30 when harvestable.
+        return state.requiresCorrectToolForDrops() && !stack.isCorrectToolForDrops(state) ? speed * 0.3D : speed;
     }
 }

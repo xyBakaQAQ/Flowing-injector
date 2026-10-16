@@ -340,9 +340,12 @@ public class KillAura extends Module {
     /** @return whether the attack ray reaches the hitbox within the configured visibility rules. */
     private boolean rotationHits(Entity entity, Rotation rotation) {
         Vec3 eyes = mc.player.getEyePosition();
+        AABB box = entity.getBoundingBox();
+        // clip only reports entry faces; a ray that starts inside has already hit at distance zero.
+        if (box.contains(eyes)) return true;
         Vec3 direction = directionFrom(rotation);
         Vec3 end = eyes.add(direction.scale(ATTACK_REACH + 0.1));
-        var hit = entity.getBoundingBox().clip(eyes, end);
+        var hit = box.clip(eyes, end);
         return hit.isPresent() && (throughWalls.isEnabled() || hasClearLine(eyes, hit.get()));
     }
 

@@ -19,6 +19,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.stream.Stream;
 
 import com.google.gson.Gson;
@@ -36,7 +39,9 @@ import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
 import com.xybakaqaq.flowing.modules.settings.Setting;
+import com.xybakaqaq.flowing.modules.settings.StringSetting;
 import com.xybakaqaq.flowing.render.ui.Draggable;
+import com.xybakaqaq.flowing.utils.input.KeyUtil;
 import com.xybakaqaq.flowing.utils.system.ClientFiles;
 
 /**
@@ -47,8 +52,9 @@ import com.xybakaqaq.flowing.utils.system.ClientFiles;
  * once its layout is available.
  *
  * <p>Writes are debounced: callers mark the config dirty via
- * {@link #requestSave()} and {@link #onTick()} flushes at most once a second;
- * a shutdown hook flushes the latest snapshot captured on the game thread.
+ * {@link #requestSave()} and {@link #onTick()} coalesces snapshots once per tick.
+ * A serial background writer flushes at most once a second; a shutdown hook
+ * flushes the latest immutable snapshot captured on the game thread.
  * Named profiles in {@code configs/} are explicit snapshots; {@code default.txt}
  * selects the profile loaded at the next bootstrap before falling back to config.json.
  */
@@ -59,10 +65,17 @@ public final class ConfigManager {
     private static volatile boolean initialized;
     private static volatile boolean dirty;
     private static long lastSave;
-    private static boolean savingAllowed = true;
+    private static volatile boolean savingAllowed = true;
     // Shutdown must not traverse mutable game state from its own thread.
-    private static String lastSnapshot;
-    private static Thread shutdownHook;
+    private static JsonObject lastSnapshot;
+    private static boolean snapshotDirty;
+    private static long stateRevision;
+    private static long snapshotRevision;
+    private static volatile long saveGeneration;
+    private static boolean writeInFlight;
+    private static ExecutorService saveExecutor;
+    private static final Object WRITE_LOCK = new Object();
+    private static volatile Thread shutdownHook;
     private static String defaultProfile;
     private static String loadedProfile;
 
@@ -158,6 +171,8 @@ public final class ConfigManager {
             previous = snapshot();
             loading = true;
             applyConfig(root, true);
+            stateRevision++;
+            snapshotDirty = true;
             if (!captureSnapshot()) throw new IllegalStateException("Could not capture the loaded state");
             if (savingAllowed) dirty = true;
             loadedProfile = canonical;
@@ -261,23 +276,40 @@ public final class ConfigManager {
             mc.execute(ConfigManager::startSaving);
             return;
         }
-        shutdownHook = new Thread(ConfigManager::saveOnShutdown, "flowing-config-save");
-        Runtime.getRuntime().addShutdownHook(shutdownHook);
+        Thread hook = new Thread(ConfigManager::saveOnShutdown, "flowing-config-save");
+        Runtime.getRuntime().addShutdownHook(hook);
+        shutdownHook = hook;
         if (dirty) save();
     }
 
     /** Disarms saving when injection rolls back; never persists a partial initialization. */
-    public static synchronized void close() {
-        initialized = false;
-        loading = false;
-        dirty = false;
-        lastSnapshot = null;
-        lastSave = 0L;
-        defaultProfile = null;
-        loadedProfile = null;
-        pendingComponents.clear();
-        Thread hook = shutdownHook;
-        shutdownHook = null;
+    public static void close() {
+        Thread hook;
+        ExecutorService writer;
+        // Wait for a current atomic write before disarming; old queued work cannot
+        // publish after a new bootstrap. The worker never holds this lock while
+        // acquiring ConfigManager's monitor.
+        synchronized (WRITE_LOCK) {
+            synchronized (ConfigManager.class) {
+                saveGeneration++;
+                initialized = false;
+                loading = false;
+                dirty = false;
+                snapshotDirty = false;
+                lastSnapshot = null;
+                lastSave = 0L;
+                stateRevision = snapshotRevision = 0L;
+                writeInFlight = false;
+                defaultProfile = null;
+                loadedProfile = null;
+                pendingComponents.clear();
+                hook = shutdownHook;
+                shutdownHook = null;
+                writer = saveExecutor;
+                saveExecutor = null;
+            }
+        }
+        if (writer != null) writer.shutdownNow();
         if (hook != null) {
             try {
                 Runtime.getRuntime().removeShutdownHook(hook);
@@ -291,20 +323,21 @@ public final class ConfigManager {
     public static synchronized void requestSave() {
         if (initialized && !loading && savingAllowed) {
             dirty = true;
-            Minecraft mc = Minecraft.getInstance();
-            if (mc.isSameThread()) {
-                captureSnapshot();
-            } else {
-                mc.execute(ConfigManager::requestSave);
-            }
+            snapshotDirty = true;
+            stateRevision++;
         }
     }
 
     /** Debounced flush, driven by the client tick. */
-    public static void onTick() {
-        if (!dirty) {
+    public static synchronized void onTick() {
+        if (!initialized || loading || !savingAllowed) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (!mc.isSameThread()) {
+            mc.execute(ConfigManager::onTick);
             return;
         }
+        if (snapshotDirty && !captureSnapshot()) return;
+        if (!dirty || writeInFlight) return;
         long now = System.currentTimeMillis();
         if (now - lastSave < 1000L) {
             return;
@@ -350,6 +383,9 @@ public final class ConfigManager {
         } finally {
             loading = false;
             if (initialized && savingAllowed) {
+                stateRevision++;
+                snapshotDirty = true;
+                dirty = true;
                 captureSnapshot();
             }
         }
@@ -435,18 +471,45 @@ public final class ConfigManager {
             mc.execute(ConfigManager::save);
             return;
         }
-        if (!captureSnapshot()) return;
-        if (writeSnapshot(lastSnapshot)) {
-            dirty = false;
-            lastSave = System.currentTimeMillis();
-        } else {
+        if ((snapshotDirty || lastSnapshot == null) && !captureSnapshot()) return;
+        if (!dirty || writeInFlight) return;
+        if (saveExecutor == null) {
+            saveExecutor = Executors.newSingleThreadExecutor(task -> {
+                Thread writer = new Thread(task, "flowing-config-writer");
+                writer.setDaemon(true);
+                return writer;
+            });
+        }
+        JsonObject captured = lastSnapshot;
+        long revision = snapshotRevision;
+        long generation = saveGeneration;
+        writeInFlight = true;
+        lastSave = System.currentTimeMillis();
+        try {
+            // Only one task is queued or running; newer states remain dirty until
+            // the next flush, rather than growing the executor queue.
+            saveExecutor.execute(() -> {
+                boolean saved = writeSnapshot(captured, generation);
+                synchronized (ConfigManager.class) {
+                    if (generation != saveGeneration) return;
+                    writeInFlight = false;
+                    if (saved && revision == stateRevision) dirty = false;
+                }
+            });
+        } catch (RejectedExecutionException failure) {
+            writeInFlight = false;
             dirty = true;
+            Flowing.LOGGER.warn("Could not schedule flowing config save", failure);
         }
     }
 
     private static boolean captureSnapshot() {
         try {
-            lastSnapshot = GSON.toJson(snapshot());
+            // snapshot() creates detached JSON values. Neither the game nor the
+            // writer mutates this object after publishing it.
+            lastSnapshot = snapshot();
+            snapshotRevision = stateRevision;
+            snapshotDirty = false;
             return true;
         } catch (Exception e) {
             dirty = true;
@@ -455,19 +518,38 @@ public final class ConfigManager {
         }
     }
 
-    private static synchronized void saveOnShutdown() {
-        if (initialized && savingAllowed && dirty && lastSnapshot != null && writeSnapshot(lastSnapshot)) {
-            dirty = false;
+    private static void saveOnShutdown() {
+        JsonObject captured;
+        long revision;
+        long generation;
+        ExecutorService writer;
+        synchronized (ConfigManager.class) {
+            if (!initialized || !savingAllowed || !dirty || lastSnapshot == null) return;
+            captured = lastSnapshot;
+            revision = snapshotRevision;
+            // Any old queued save must not replace this final snapshot afterwards.
+            generation = ++saveGeneration;
+            writer = saveExecutor;
+            saveExecutor = null;
+            writeInFlight = false;
+        }
+        if (writer != null) writer.shutdown();
+        boolean saved = writeSnapshot(captured, generation);
+        synchronized (ConfigManager.class) {
+            if (saved && generation == saveGeneration && revision == stateRevision) dirty = false;
         }
     }
 
-    private static boolean writeSnapshot(String snapshot) {
-        try {
-            writeAtomic(configFile().toPath(), snapshot, true);
-            return true;
-        } catch (Exception e) {
-            Flowing.LOGGER.warn("Failed to save flowing config", e);
-            return false;
+    private static boolean writeSnapshot(JsonObject snapshot, long generation) {
+        synchronized (WRITE_LOCK) {
+            if (generation != saveGeneration || !initialized || !savingAllowed || shutdownHook == null) return false;
+            try {
+                writeAtomic(configFile().toPath(), GSON.toJson(snapshot), true);
+                return true;
+            } catch (Exception e) {
+                Flowing.LOGGER.warn("Failed to save flowing config", e);
+                return false;
+            }
         }
     }
 
@@ -624,15 +706,23 @@ public final class ConfigManager {
         } else if (current instanceof Integer) {
             ((Setting<Integer>) setting).setValue(integerValue(value));
         } else if (current instanceof String) {
-            if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
-                throw new IllegalArgumentException("Expected a string");
-            }
-            String mode = value.getAsString();
-            if (setting instanceof ModeSetting modeSetting && !modeSetting.getModes().contains(mode)) {
-                throw new IllegalArgumentException("Unknown setting mode");
-            }
-            ((Setting<String>) setting).setValue(mode);
+            ((Setting<String>) setting).setValue(stringValue(setting, value));
         }
+    }
+
+    private static String stringValue(Setting<?> setting, JsonElement value) {
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+            throw new IllegalArgumentException("Expected a string");
+        }
+        String text = value.getAsString();
+        if (setting instanceof ModeSetting mode && !mode.getModes().contains(text)) {
+            throw new IllegalArgumentException("Unknown setting mode");
+        }
+        if (setting instanceof StringSetting string && !string.isValid(text)) {
+            throw new IllegalArgumentException("Expected at most " + string.getMaxLength()
+                    + " characters without control or formatting codes");
+        }
+        return text;
     }
 
     private static JsonObject objectValue(JsonElement value) {
@@ -666,7 +756,7 @@ public final class ConfigManager {
 
     private static int keyValue(JsonElement value) {
         int key = integerValue(value);
-        if (key != GLFW.GLFW_KEY_UNKNOWN && (key < GLFW.GLFW_KEY_SPACE || key > GLFW.GLFW_KEY_LAST)) {
+        if (key != GLFW.GLFW_KEY_UNKNOWN && !KeyUtil.isKnownKey(key)) {
             throw new IllegalArgumentException("Invalid key code");
         }
         return key;
@@ -775,12 +865,7 @@ public final class ConfigManager {
         } else if (current instanceof Integer) {
             integerValue(value);
         } else if (current instanceof String) {
-            if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
-                throw new IllegalArgumentException("Expected a string");
-            }
-            if (setting instanceof ModeSetting mode && !mode.getModes().contains(value.getAsString())) {
-                throw new IllegalArgumentException("Unknown setting mode");
-            }
+            stringValue(setting, value);
         }
     }
 

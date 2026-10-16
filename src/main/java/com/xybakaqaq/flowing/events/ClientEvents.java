@@ -25,6 +25,7 @@ import net.neoforged.neoforge.client.event.ContainerScreenEvent;
 import net.neoforged.neoforge.client.event.FrameGraphSetupEvent;
 import net.neoforged.neoforge.client.event.RenderBlockScreenEffectEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
+import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.neoforged.neoforge.client.event.RenderGuiLayerEvent;
 import net.neoforged.neoforge.client.event.RenderHandEvent;
 import net.neoforged.neoforge.client.event.RenderHighlightEvent;
@@ -33,6 +34,7 @@ import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
 import net.neoforged.neoforge.client.event.ViewportEvent;
 import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
+import net.neoforged.neoforge.event.GameShuttingDownEvent;
 import net.neoforged.neoforge.event.entity.player.AttackEntityEvent;
 import net.neoforged.neoforge.event.entity.living.LivingEvent;
 
@@ -41,9 +43,11 @@ import com.xybakaqaq.flowing.render.hud.Keystrokes;
 import com.xybakaqaq.flowing.render.hud.KeyList;
 import com.xybakaqaq.flowing.render.hud.ArmorHUD;
 import com.xybakaqaq.flowing.render.hud.Scoreboard;
+import com.xybakaqaq.flowing.render.hud.PotionHUD;
 import com.xybakaqaq.flowing.render.hud.Notification;
 import com.xybakaqaq.flowing.render.hud.TargetHUD;
 import com.xybakaqaq.flowing.render.ui.Draggable;
+import com.xybakaqaq.flowing.render.ui.UiFont;
 import com.xybakaqaq.flowing.config.ConfigManager;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
@@ -67,6 +71,18 @@ import com.xybakaqaq.flowing.utils.rotations.RotationManager;
 import com.xybakaqaq.flowing.utils.rotations.Rotation;
 
 public class ClientEvents {
+
+    @SubscribeEvent
+    public void onRenderFrame(RenderFrameEvent.Pre event) {
+        UiFont.beginFrame();
+        ChamsRenderer.beginFrame();
+    }
+
+    @SubscribeEvent
+    public void onGameShuttingDown(GameShuttingDownEvent event) {
+        // Capture the final state on the game thread before the JVM save hook.
+        ConfigManager.save();
+    }
 
     @SubscribeEvent
     public void onRenderPlayer(RenderPlayerEvent.Pre event) {
@@ -207,10 +223,12 @@ public class ClientEvents {
             KeyList.render(graphics);
             ArmorHUD.render(graphics);
             Scoreboard.render(graphics);
+            PotionHUD.render(graphics);
             Chat.render(graphics);
             Keystrokes.render(graphics);
             Crosshair.render(graphics);
             RenderUtils.renderEsp(graphics);
+            Draggable.renderGuides(graphics);
         } finally {
             Draggable.endFrame();
         }
@@ -220,10 +238,12 @@ public class ClientEvents {
     @SubscribeEvent
     public void onRenderGuiLayer(RenderGuiLayerEvent.Pre event) {
         Module module = ModuleManager.getInstance().getModule(Crosshair.class);
-        if (module != null && module.isEnabled() && VanillaGuiLayers.CROSSHAIR.equals(event.getName())) {
+        if (module != null && module.isEnabled() && VanillaGuiLayers.CROSSHAIR.equals(event.getName())
+                && !Minecraft.getInstance().gui.shouldRenderDebugCrosshair()) {
             event.setCanceled(true);
         }
-        if (VanillaGuiLayers.SCOREBOARD_SIDEBAR.equals(event.getName())) {
+        if (VanillaGuiLayers.SCOREBOARD_SIDEBAR.equals(event.getName())
+                || VanillaGuiLayers.EFFECTS.equals(event.getName())) {
             Module hud = ModuleManager.getInstance().getModule(HUD.class);
             if (hud != null && hud.isEnabled()) event.setCanceled(true);
         }

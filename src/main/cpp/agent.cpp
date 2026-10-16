@@ -23,14 +23,12 @@
 #include <jni.h>
 #include <jvmti.h>
 #include <windows.h>
-#include <tlhelp32.h>
 
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <exception>
 #include <string>
-#include <vector>
 
 namespace {
 constexpr const char* kLogTag = "[flowing-agent] ";
@@ -231,13 +229,19 @@ int spawnOfficialAttach() {
         log("CreateProcess failed: %lu", GetLastError());
         return 1;
     }
-    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD wait = WaitForSingleObject(pi.hProcess, 45000);
+    if (wait != WAIT_OBJECT_0) {
+        log("error: official attach helper %s; agent may still complete", wait == WAIT_TIMEOUT ? "timed out" : "wait failed");
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+        return 1;
+    }
     DWORD exitCode = 1;
-    GetExitCodeProcess(pi.hProcess, &exitCode);
+    bool gotExit = GetExitCodeProcess(pi.hProcess, &exitCode) != FALSE;
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     log("step: official attach helper exited with %lu", exitCode);
-    return exitCode == 0 ? 0 : 1;
+    return gotExit && exitCode == 0 ? 0 : 1;
 }
 
 // ---- borrow-a-Java-thread bootstrap -----------------------------------
@@ -250,7 +254,10 @@ int spawnOfficialAttach() {
 
 struct InlineHook {
     uintptr_t target = 0;
+    uintptr_t handler = 0;
     unsigned char original[12] = {};
+    unsigned char jump[12] = {};
+    DWORD protection = 0;
 };
 
 using NanoTime_t = jlong(JNICALL*)(JNIEnv*, jclass);
@@ -260,94 +267,214 @@ InlineHook g_nanoHook;
 InlineHook g_millisHook;
 NanoTime_t g_origNanoTime = nullptr;
 TimeMillis_t g_origTimeMillis = nullptr;
-LONG g_borrowState = 0; // 0 = armed, 1 = winner is unhooking, 2 = unhooked (originals callable)
+LONG g_borrowState = -1; // -1 = inactive/failed, 0 = armed, 1 = restoring, 2 = original entries safe
+double g_performanceFrequency = 0;
 
-void patch12(const InlineHook& hook, const unsigned char* bytes) {
-    DWORD oldProtect;
-    VirtualProtect(reinterpret_cast<LPVOID>(hook.target), 12, PAGE_EXECUTE_READWRITE, &oldProtect);
-    std::memcpy(reinterpret_cast<void*>(hook.target), bytes, 12);
-    VirtualProtect(reinterpret_cast<LPVOID>(hook.target), 12, oldProtect, &oldProtect);
+// Kernel enumeration avoids snapshot/heap allocation while a suspended thread
+// may own the process heap lock. If the API/access is unavailable, fail closed.
+using NtGetNextThread_t = LONG(NTAPI*)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
+NtGetNextThread_t g_getNextThread = nullptr;
+struct FrozenThreads {
+    static constexpr size_t capacity = 4096;
+    HANDLE handles[capacity] = {};
+    bool suspended[capacity] = {};
+    size_t count = 0;
+};
+
+bool resumeThreads(FrozenThreads& threads) {
+    bool resumed = true;
+    for (size_t i = 0; i < threads.count; ++i) {
+        if (threads.suspended[i]) {
+            bool restored = false;
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                if (ResumeThread(threads.handles[i]) != static_cast<DWORD>(-1)
+                        || WaitForSingleObject(threads.handles[i], 0) == WAIT_OBJECT_0) {
+                    restored = true;
+                    break;
+                }
+            }
+            resumed &= restored;
+        }
+        CloseHandle(threads.handles[i]);
+    }
+    threads.count = 0;
+    return resumed;
 }
 
-// 12-byte absolute jump: mov rax, <handler>; jmp rax
-void installHook(uintptr_t target, const void* handler, InlineHook& out) {
-    out.target = target;
-    std::memcpy(out.original, reinterpret_cast<const void*>(target), 12);
-    unsigned char patch[12] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0};
-    *reinterpret_cast<uintptr_t*>(patch + 2) = reinterpret_cast<uintptr_t>(handler);
-    patch12(out, patch);
+bool suspendOtherThreads(FrozenThreads& threads) {
+    constexpr LONG kNoMoreEntries = static_cast<LONG>(0x8000001AUL);
+    HANDLE previous = nullptr;
+    DWORD self = GetCurrentThreadId();
+    for (;;) {
+        HANDLE next = nullptr;
+        // Enumerate with no requested rights so inaccessible threads cannot be
+        // silently skipped by the native enumeration. Acquire full rights
+        // separately; any failure aborts before either entry is written.
+        LONG status = g_getNextThread(GetCurrentProcess(), previous, 0, 0, 0, &next);
+        if (previous != nullptr) CloseHandle(previous);
+        if (status == kNoMoreEntries) return true;
+        if (status < 0 || threads.count == FrozenThreads::capacity) {
+            if (next != nullptr) CloseHandle(next);
+            return false;
+        }
+        HANDLE accessible = nullptr;
+        if (!DuplicateHandle(GetCurrentProcess(), next, GetCurrentProcess(), &accessible,
+                THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT
+                | THREAD_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0)) {
+            CloseHandle(next);
+            return false;
+        }
+        size_t index = threads.count++;
+        threads.handles[index] = accessible;
+        previous = next;
+        DWORD id = GetThreadId(accessible);
+        if (id == 0) {
+            CloseHandle(previous);
+            return false;
+        }
+        if (id == self) continue;
+        if (SuspendThread(accessible) == static_cast<DWORD>(-1)) {
+            if (WaitForSingleObject(accessible, 0) == WAIT_OBJECT_0) continue;
+            CloseHandle(previous);
+            return false;
+        }
+        threads.suspended[index] = true;
+        // GetThreadContext also waits for the asynchronous suspend to settle.
+        CONTEXT context{};
+        context.ContextFlags = CONTEXT_CONTROL;
+        if (!GetThreadContext(accessible, &context)
+                && WaitForSingleObject(accessible, 0) != WAIT_OBJECT_0) {
+            CloseHandle(previous);
+            return false;
+        }
+    }
 }
 
-void removeHook(const InlineHook& hook) {
-    patch12(hook, hook.original);
+bool prepareHook(uintptr_t target, const void* handler, InlineHook& hook) {
+    MEMORY_BASIC_INFORMATION memory{};
+    if (VirtualQuery(reinterpret_cast<LPCVOID>(target), &memory, sizeof(memory)) == 0
+            || memory.State != MEM_COMMIT || (memory.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0
+            || target + sizeof(hook.original) > reinterpret_cast<uintptr_t>(memory.BaseAddress) + memory.RegionSize) {
+        return false;
+    }
+    hook.target = target;
+    hook.handler = reinterpret_cast<uintptr_t>(handler);
+    hook.protection = memory.Protect;
+    // 12-byte absolute jump: mov rax, <handler>; jmp rax.
+    unsigned char jump[12] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0};
+    std::memcpy(jump + 2, &hook.handler, sizeof(hook.handler));
+    std::memcpy(hook.jump, jump, sizeof(jump));
+    return true;
+}
+
+bool checkInstructionPointers(FrozenThreads& threads, bool restoring) {
+    const InlineHook* hooks[] = {&g_nanoHook, &g_millisHook};
+    for (size_t i = 0; i < threads.count; ++i) {
+        if (!threads.suspended[i]) continue;
+        CONTEXT context{};
+        context.ContextFlags = CONTEXT_CONTROL;
+        if (!GetThreadContext(threads.handles[i], &context)) {
+            if (WaitForSingleObject(threads.handles[i], 0) == WAIT_OBJECT_0) continue;
+            return false;
+        }
+        for (const InlineHook* hook : hooks) {
+            if (context.Rip <= hook->target || context.Rip >= hook->target + 12) continue;
+            // A suspended thread between the jump's two instructions must finish
+            // in our handler, rather than resume at offset 10 of restored code.
+            if (!restoring || context.Rip != hook->target + 10) return false;
+            context.Rip = hook->handler;
+            if (!SetThreadContext(threads.handles[i], &context)) return false;
+        }
+    }
+    return true;
+}
+
+void copyEntry(const InlineHook& hook, const unsigned char* bytes) {
+    // No CRT, logging, allocation, JNI or loader calls while other threads stop.
+    auto* destination = reinterpret_cast<volatile unsigned char*>(hook.target);
+    for (size_t i = 0; i < 12; ++i) destination[i] = bytes[i];
+}
+
+bool restoreProtection(const InlineHook& hook) {
+    DWORD ignored = 0;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        if (VirtualProtect(reinterpret_cast<LPVOID>(hook.target), 12, hook.protection, &ignored)) return true;
+    }
+    return false;
+}
+
+bool changeHookEntries(bool restoring) {
+    DWORD ignored = 0;
+    if (!VirtualProtect(reinterpret_cast<LPVOID>(g_nanoHook.target), 12, PAGE_EXECUTE_READWRITE, &ignored)) return false;
+    if (!VirtualProtect(reinterpret_cast<LPVOID>(g_millisHook.target), 12, PAGE_EXECUTE_READWRITE, &ignored)) {
+        restoreProtection(g_nanoHook);
+        return false;
+    }
+    if (!restoring) {
+        // Original bytes are captured only after all threads have stopped.
+        auto* nano = reinterpret_cast<const volatile unsigned char*>(g_nanoHook.target);
+        auto* millis = reinterpret_cast<const volatile unsigned char*>(g_millisHook.target);
+        for (size_t i = 0; i < 12; ++i) {
+            g_nanoHook.original[i] = nano[i];
+            g_millisHook.original[i] = millis[i];
+        }
+    }
+    copyEntry(g_nanoHook, restoring ? g_nanoHook.original : g_nanoHook.jump);
+    copyEntry(g_millisHook, restoring ? g_millisHook.original : g_millisHook.jump);
+    bool nanoFlushed = FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<LPCVOID>(g_nanoHook.target), 12) != FALSE;
+    bool millisFlushed = FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<LPCVOID>(g_millisHook.target), 12) != FALSE;
+    bool flushed = nanoFlushed && millisFlushed;
+    if (!flushed) {
+        // Roll back both entries before releasing any suspended caller.
+        copyEntry(g_nanoHook, restoring ? g_nanoHook.jump : g_nanoHook.original);
+        copyEntry(g_millisHook, restoring ? g_millisHook.jump : g_millisHook.original);
+        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<LPCVOID>(g_nanoHook.target), 12);
+        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<LPCVOID>(g_millisHook.target), 12);
+    }
+    // Use each region's initial protection, including when both exports share a page.
+    bool nanoProtected = restoreProtection(g_nanoHook);
+    bool millisProtected = restoreProtection(g_millisHook);
+    return flushed && nanoProtected && millisProtected;
 }
 
 void borrowedEntry(JNIEnv* env, const char* via) {
-    if (InterlockedCompareExchange(&g_borrowState, 1, 0) == 0) {
-        removeHook(g_nanoHook);
-        removeHook(g_millisHook);
-        // Other threads may already sit inside a hook stub; only let them call
-        // the original after the bytes are restored, or they'd recurse.
-        InterlockedExchange(&g_borrowState, 2);
-        log("step: borrowed Java thread %lu via %s", GetCurrentThreadId(), via);
-        bool initialized = initialize();
-        log("step: borrowed bootstrap %s", initialized ? "finished" : "failed");
+    if (env == nullptr || InterlockedCompareExchange(&g_borrowState, 1, 0) != 0) return;
+    FrozenThreads threads;
+    bool frozen = suspendOtherThreads(threads);
+    bool restored = frozen && checkInstructionPointers(threads, true) && changeHookEntries(true);
+    InterlockedExchange(&g_borrowState, restored ? 2 : -1);
+    bool resumed = resumeThreads(threads);
+    // Every suspended thread is resumed before any JVM/CRT/loader initialization.
+    if (!resumed) return;
+    if (!restored) {
+        log("error: borrow entry restoration failed; bootstrap cancelled safely");
         return;
     }
-    while (g_borrowState == 1) {
-        SwitchToThread();
-    }
+    log("step: borrowed Java thread %lu via %s", GetCurrentThreadId(), via);
+    bool initialized = initialize();
+    log("step: borrowed bootstrap %s", initialized ? "finished" : "failed");
 }
 
 jlong JNICALL nanoTimeHook(JNIEnv* env, jclass cls) {
     borrowedEntry(env, "JVM_NanoTime");
-    return g_origNanoTime(env, cls);
+    if (InterlockedCompareExchange(&g_borrowState, 2, 2) == 2) return g_origNanoTime(env, cls);
+    // Match Windows HotSpot's platform clock if restoration cannot safely finish.
+    // Never recurse into an entry which may still contain our jump, or spin
+    // while the winning Java thread is trying to suspend this caller.
+    LARGE_INTEGER counter{};
+    QueryPerformanceCounter(&counter);
+    return static_cast<jlong>((static_cast<double>(counter.QuadPart) / g_performanceFrequency) * 1000000000.0);
 }
 
 jlong JNICALL timeMillisHook(JNIEnv* env, jclass cls) {
     borrowedEntry(env, "JVM_CurrentTimeMillis");
-    return g_origTimeMillis(env, cls);
-}
-
-// Patching jvm.dll's .text while Java threads hammer these functions is a
-// race; suspending every other thread for the few microseconds it takes
-// makes it safe.
-std::vector<HANDLE> suspendOtherThreads() {
-    std::vector<HANDLE> handles;
-    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snapshot == INVALID_HANDLE_VALUE) {
-        return handles;
-    }
-    THREADENTRY32 entry{};
-    entry.dwSize = sizeof(entry);
-    DWORD self = GetCurrentThreadId();
-    DWORD pid = GetCurrentProcessId();
-    if (Thread32First(snapshot, &entry)) {
-        do {
-            if (entry.th32OwnerProcessID != pid || entry.th32ThreadID == self) {
-                continue;
-            }
-            HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME, FALSE, entry.th32ThreadID);
-            if (thread == nullptr) {
-                continue;
-            }
-            if (SuspendThread(thread) != static_cast<DWORD>(-1)) {
-                handles.push_back(thread);
-            } else {
-                CloseHandle(thread);
-            }
-        } while (Thread32Next(snapshot, &entry));
-    }
-    CloseHandle(snapshot);
-    return handles;
-}
-
-void resumeThreads(std::vector<HANDLE>& handles) {
-    for (HANDLE thread : handles) {
-        ResumeThread(thread);
-        CloseHandle(thread);
-    }
-    handles.clear();
+    if (InterlockedCompareExchange(&g_borrowState, 2, 2) == 2) return g_origTimeMillis(env, cls);
+    FILETIME time{};
+    GetSystemTimeAsFileTime(&time);
+    ULARGE_INTEGER ticks{};
+    ticks.LowPart = time.dwLowDateTime;
+    ticks.HighPart = time.dwHighDateTime;
+    return static_cast<jlong>((ticks.QuadPart - 116444736000000000ULL) / 10000ULL);
 }
 
 DWORD WINAPI bootstrapBorrow(LPVOID) {
@@ -364,10 +491,43 @@ DWORD WINAPI bootstrapBorrow(LPVOID) {
         log("time functions not exported by jvm.dll");
         return 1;
     }
-    std::vector<HANDLE> suspended = suspendOtherThreads();
-    installHook(reinterpret_cast<uintptr_t>(g_origNanoTime), &nanoTimeHook, g_nanoHook);
-    installHook(reinterpret_cast<uintptr_t>(g_origTimeMillis), &timeMillisHook, g_millisHook);
-    resumeThreads(suspended);
+    g_getNextThread = reinterpret_cast<NtGetNextThread_t>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtGetNextThread"));
+    LARGE_INTEGER frequency{};
+    if (g_getNextThread == nullptr || !QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0
+            || !prepareHook(reinterpret_cast<uintptr_t>(g_origNanoTime), &nanoTimeHook, g_nanoHook)
+            || !prepareHook(reinterpret_cast<uintptr_t>(g_origTimeMillis), &timeMillisHook, g_millisHook)
+            || (g_nanoHook.target < g_millisHook.target + 12 && g_millisHook.target < g_nanoHook.target + 12)) {
+        log("error: cannot prepare safe borrow hooks");
+        return 1;
+    }
+    g_performanceFrequency = static_cast<double>(frequency.QuadPart);
+    bool armed = false;
+    // Busy original instruction windows can be retried with every caller resumed.
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        FrozenThreads threads;
+        bool frozen = suspendOtherThreads(threads);
+        if (frozen && checkInstructionPointers(threads, false)) {
+            armed = changeHookEntries(false);
+            InterlockedExchange(&g_borrowState, armed ? 0 : -1);
+            bool resumed = resumeThreads(threads);
+            if (!resumed) return 1;
+            if (!armed) {
+                log("error: borrow hook installation failed; bootstrap cancelled");
+                return 1;
+            }
+            break;
+        }
+        if (!resumeThreads(threads)) return 1;
+        if (!frozen) {
+            log("error: cannot suspend all callers safely; borrow cancelled");
+            return 1;
+        }
+        SwitchToThread();
+    }
+    if (!armed) {
+        log("error: JVM time functions stayed busy; borrow cancelled without patching");
+        return 1;
+    }
     log("step: hooks armed, waiting for a Java thread");
     return 0;
 }
@@ -432,9 +592,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         // Do the real work on a separate thread: almost everything is
         // off-limits inside DllMain (loader lock).
         HANDLE thread = CreateThread(nullptr, 0, bootstrap, nullptr, 0, nullptr);
-        if (thread != nullptr) {
-            CloseHandle(thread);
-        }
+        if (thread == nullptr) return FALSE;
+        CloseHandle(thread);
     }
     return TRUE;
 }

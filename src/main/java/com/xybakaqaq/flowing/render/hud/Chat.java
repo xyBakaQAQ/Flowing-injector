@@ -11,6 +11,8 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.ChatComponent;
 import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Style;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.world.entity.player.ChatVisiblity;
 
@@ -48,6 +50,18 @@ public final class Chat {
     private static float renderedScale = 1.0f;
 
     private Chat() {
+    }
+
+    public static Draggable position() {
+        return drag;
+    }
+
+    /** Leave actual text actions to ChatScreen, using the same patched hit-test coordinates. */
+    public static boolean hasTextAction(double mouseX, double mouseY) {
+        if (!enabled() || renderedChat == null) return false;
+        Style style = renderedChat.getClickedComponentStyleAt(mouseX, mouseY);
+        return style != null && (Screen.hasShiftDown()
+                ? style.getInsertion() != null : style.getClickEvent() != null);
     }
 
     /** Keep native history, styles and scrolling, while measuring the font drawn by this widget. */

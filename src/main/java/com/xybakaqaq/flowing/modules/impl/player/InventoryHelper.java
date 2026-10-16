@@ -95,6 +95,8 @@ public class InventoryHelper extends Module {
     private boolean chestContentsObserved;
     private int chestStateId;
     private int emptyChestSinceTick = -1;
+    private InventoryPlan cachedPlan;
+    private int planTick;
 
     public InventoryHelper() {
         super("InventoryHelper", "Select equipment, organize inventory and collect useful loot", Category.PLAYER, GLFW.GLFW_KEY_J);
@@ -143,6 +145,7 @@ public class InventoryHelper extends Module {
                 || screen.getMenu() != mc.player.containerMenu
                 || screen.getMenu().containerId != packet.containerId() || !helper.isChestScreen(screen)) return;
         helper.synchronizedContents = new ContentsContext(screen.getMenu(), mc.player, mc.level);
+        helper.cachedPlan = null;
         if (helper.activeMenu == screen.getMenu() && helper.activePlayer == mc.player && helper.activeLevel == mc.level) {
             helper.chestContentsObserved = true;
             helper.emptyChestSinceTick = -1;
@@ -178,7 +181,11 @@ public class InventoryHelper extends Module {
             chestStateId = activeMenu.getStateId();
             nextActionAt = System.currentTimeMillis() + randomDelay();
         }
-        InventoryPlan plan = InventoryPlan.build(mc.player, storageSlots(screen, chest), selectionOptions());
+        boolean actionReady = !mode.is("Visual") && activeMenu.getCarried().isEmpty() && !mc.player.isUsingItem()
+                && !InvMove.shouldBlockHandledClicks()
+                && !(pauseWhileMoving.isEnabled() && InvMove.shouldPauseInventoryActions())
+                && System.currentTimeMillis() >= nextActionAt;
+        InventoryPlan plan = currentPlan(screen, chest, actionReady);
         if (chest) {
             int stateId = activeMenu.getStateId();
             if (stateId != chestStateId) {
@@ -189,10 +196,7 @@ public class InventoryHelper extends Module {
                     .anyMatch(entry -> !entry.playerOwned() && !entry.stack().isEmpty());
         }
         updateHighlights(plan, chest);
-        if (mode.is("Visual") || !activeMenu.getCarried().isEmpty() || mc.player.isUsingItem()
-                || InvMove.shouldBlockHandledClicks()
-                || (pauseWhileMoving.isEnabled() && InvMove.shouldPauseInventoryActions())
-                || System.currentTimeMillis() < nextActionAt) return;
+        if (!actionReady) return;
         // No batch of stale slot indices survives a swap: one operation, then a new plan.
         boolean acted = chest ? stealer.isEnabled() && collectFromChest(screen, plan)
                 : organizeInventory(screen, plan);
@@ -200,7 +204,20 @@ public class InventoryHelper extends Module {
             nextActionAt = System.currentTimeMillis() + randomDelay();
             emptyChestSinceTick = -1;
             highlights.clear();
+            cachedPlan = null;
         }
+    }
+
+    private InventoryPlan currentPlan(AbstractContainerScreen<?> screen, boolean chest, boolean beforeAction) {
+        List<Slot> slots = storageSlots(screen, chest);
+        InventoryPlan.Options options = selectionOptions();
+        int age = mc.player.tickCount - planTick;
+        // Refresh before every transaction, and bound idle previews to a second for tag/resource changes.
+        if (!beforeAction && cachedPlan != null && age >= 0 && age < 20
+                && cachedPlan.matchesSnapshot(mc.player, slots, options)) return cachedPlan;
+        cachedPlan = InventoryPlan.build(mc.player, slots, options);
+        planTick = mc.player.tickCount;
+        return cachedPlan;
     }
 
     private InventoryPlan.Options selectionOptions() {
@@ -529,6 +546,8 @@ public class InventoryHelper extends Module {
         chestContentsObserved = false;
         chestStateId = 0;
         emptyChestSinceTick = -1;
+        cachedPlan = null;
+        planTick = 0;
     }
 
     private record Highlight(ItemStack stack, boolean useful) {}

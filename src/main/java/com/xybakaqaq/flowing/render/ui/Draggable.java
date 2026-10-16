@@ -17,6 +17,8 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
 
 import com.xybakaqaq.flowing.config.ConfigManager;
+import com.xybakaqaq.flowing.config.ClientSettings;
+import com.xybakaqaq.flowing.render.hud.Chat;
 
 /**
  * A named HUD position with shared chat-screen dragging. Call {@link #update} before drawing;
@@ -25,6 +27,9 @@ import com.xybakaqaq.flowing.config.ConfigManager;
  * the distance from the center. Clamping a small window never changes the saved position.
  */
 public final class Draggable {
+    private static final double SNAP_DISTANCE = 5.0;
+    private static final double SNAP_RELEASE_DISTANCE = 8.0;
+
     public enum Anchor {
         START, CENTER, END;
 
@@ -69,6 +74,8 @@ public final class Draggable {
     private double fractionY = -1;
     private double offsetX;
     private double offsetY;
+    private Anchor snappedX;
+    private Anchor snappedY;
     private int x;
     private int y;
     private int width;
@@ -172,10 +179,28 @@ public final class Draggable {
             } else {
                 Minecraft mc = Minecraft.getInstance();
                 Window window = mc.getWindow();
-                double mouseX = mc.mouseHandler.getScaledXPos(window) - offsetX;
-                double mouseY = mc.mouseHandler.getScaledYPos(window) - offsetY;
+                double cursorX = mc.mouseHandler.getScaledXPos(window);
+                double cursorY = mc.mouseHandler.getScaledYPos(window);
+                boolean snapping = shiftDown();
+                if (!snapping) {
+                    // Releasing Shift only rebases axes that actually snapped.
+                    if (snappedX != null) offsetX = cursorX - x;
+                    if (snappedY != null) offsetY = cursorY - y;
+                    snappedX = snappedY = null;
+                }
+                double mouseX = cursorX - offsetX;
+                double mouseY = cursorY - offsetY;
+                if (snapping) {
+                    snappedX = nearbyAnchor(mouseX, rangeX, snappedX);
+                    snappedY = nearbyAnchor(mouseY, rangeY, snappedY);
+                    if (snappedX != null) mouseX = snappedX.origin(rangeX);
+                    if (snappedY != null) mouseY = snappedY.origin(rangeY);
+                }
                 int movedRangeX = Math.abs(mouseX - x) > 0.5 ? rangeX : 0;
                 int movedRangeY = Math.abs(mouseY - y) > 0.5 ? rangeY : 0;
+                // Store exact anchors even when an odd-sized range rounds the center by half a pixel.
+                if (snappedX != null) movedRangeX = rangeX;
+                if (snappedY != null) movedRangeY = rangeY;
                 if (hasLegacyPosition()) {
                     if (movedRangeX > 0) fractionX = clamp(mouseX / rangeX);
                     if (movedRangeY > 0) fractionY = clamp(mouseY / rangeY);
@@ -223,6 +248,31 @@ public final class Draggable {
         }
     }
 
+    /** Alignment guides are drawn above the widgets only during Shift-assisted dragging. */
+    public static void renderGuides(GuiGraphics graphics) {
+        if (active == null || !frameOpen || !editable || !canEdit() || !viewportMatches()
+                || !visible.contains(active) || !shiftDown()) return;
+        float thickness = UiShapes.lineThickness(graphics);
+        float inset = thickness * 0.5f;
+        int accent = ClientSettings.getInstance().accentColor();
+        int guide = UiShapes.alpha(accent, 0.22f);
+        int highlight = UiShapes.alpha(accent, 0.75f);
+        UiShapes.line(graphics, frameWidth * 0.5f, inset, frameWidth * 0.5f, frameHeight - inset,
+                thickness, active.snappedX == Anchor.CENTER ? highlight : guide);
+        UiShapes.line(graphics, inset, frameHeight * 0.5f, frameWidth - inset, frameHeight * 0.5f,
+                thickness, active.snappedY == Anchor.CENTER ? highlight : guide);
+        UiShapes.thinOutline(graphics, inset, inset, frameWidth - thickness, frameHeight - thickness, 0, guide);
+        if (active.snappedX == Anchor.START || active.snappedX == Anchor.END) {
+            float edge = active.snappedX == Anchor.START ? inset : frameWidth - inset;
+            UiShapes.line(graphics, edge, inset, edge, frameHeight - inset, thickness, highlight);
+        }
+        if (active.snappedY == Anchor.START || active.snappedY == Anchor.END) {
+            float edge = active.snappedY == Anchor.START ? inset : frameHeight - inset;
+            UiShapes.line(graphics, inset, edge, frameWidth - inset, edge, thickness, highlight);
+        }
+        UiShapes.thinOutline(graphics, active.x, active.y, active.width, active.height, 4, highlight);
+    }
+
     /** Also closes a drag when a world or screen disappears without another HUD render. */
     public static void onTick() {
         Minecraft mc = Minecraft.getInstance();
@@ -246,8 +296,10 @@ public final class Draggable {
             Draggable drag = visible.get(i);
             if (mouseX >= drag.x && mouseX < drag.x + drag.width
                     && mouseY >= drag.y && mouseY < drag.y + drag.height) {
+                if (drag == Chat.position() && Chat.hasTextAction(mouseX, mouseY)) return false;
                 finishDrag();
                 active = drag;
+                drag.snappedX = drag.snappedY = null;
                 drag.offsetX = mouseX - drag.x;
                 drag.offsetY = mouseY - drag.y;
                 return true;
@@ -274,6 +326,12 @@ public final class Draggable {
                 GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS;
     }
 
+    private static boolean shiftDown() {
+        long window = Minecraft.getInstance().getWindow().getWindow();
+        return GLFW.glfwGetKey(window, GLFW.GLFW_KEY_LEFT_SHIFT) == GLFW.GLFW_PRESS
+                || GLFW.glfwGetKey(window, GLFW.GLFW_KEY_RIGHT_SHIFT) == GLFW.GLFW_PRESS;
+    }
+
     private static boolean viewportMatches() {
         Window window = Minecraft.getInstance().getWindow();
         return frameWidth == window.getGuiScaledWidth() && frameHeight == window.getGuiScaledHeight()
@@ -296,12 +354,23 @@ public final class Draggable {
         }
     }
 
+    private static Anchor nearbyAnchor(double position, int range, Anchor retained) {
+        if (range <= 0) return null;
+        double clamped = Math.clamp(position, 0.0, (double) range);
+        if (retained != null && Math.abs(clamped - retained.origin(range)) <= SNAP_RELEASE_DISTANCE) {
+            return retained;
+        }
+        Anchor nearest = Anchor.nearest(clamped, range);
+        return Math.abs(clamped - nearest.origin(range)) <= SNAP_DISTANCE ? nearest : null;
+    }
+
     private static int displayPosition(Anchor anchor, double offset, int range) {
         return (int) Math.round(Math.clamp(anchor.origin(range) + offset, 0.0, (double) range));
     }
 
     private static void finishDrag() {
         if (active != null) {
+            active.snappedX = active.snappedY = null;
             active = null;
             ConfigManager.requestSave();
         }

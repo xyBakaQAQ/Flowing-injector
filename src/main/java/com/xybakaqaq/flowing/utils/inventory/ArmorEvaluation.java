@@ -31,6 +31,25 @@ public final class ArmorEvaluation {
     public record Piece(int slotId, ItemStack stack, boolean equipped, boolean hotbar) {
     }
 
+    /** A plan reuses measured attributes/enchantments for current, retained and future kits. */
+    public static final class Evaluation {
+        private final Player player;
+        private final Map<EquipmentSlot, List<MeasuredPiece>> grouped;
+
+        public Evaluation(Player player, List<Piece> pieces, boolean excludeBinding) {
+            this.player = player;
+            grouped = group(player, pieces, excludeBinding);
+        }
+
+        public Map<EquipmentSlot, Piece> findBestArmor(int durabilityThreshold) {
+            return ArmorEvaluation.findBestArmor(player, grouped, durabilityThreshold);
+        }
+
+        public Map<EquipmentSlot, Piece> findBestFutureArmor(int durabilityThreshold) {
+            return findBestArmorAgainstKit(player, grouped, diamondKit(), durabilityThreshold);
+        }
+    }
+
     /**
      * durabilityThreshold is remaining durability points, not a percentage.
      * A piece at or below the threshold stays eligible, but usable replacements
@@ -39,6 +58,12 @@ public final class ArmorEvaluation {
     public static Map<EquipmentSlot, Piece> findBestArmor(Player player, List<Piece> pieces,
                                                         int durabilityThreshold, boolean excludeBinding) {
         Map<EquipmentSlot, List<MeasuredPiece>> grouped = group(player, pieces, excludeBinding);
+        return findBestArmor(player, grouped, durabilityThreshold);
+    }
+
+    private static Map<EquipmentSlot, Piece> findBestArmor(Player player,
+                                                          Map<EquipmentSlot, List<MeasuredPiece>> grouped,
+                                                          int durabilityThreshold) {
         Map<EquipmentSlot, MeasuredPiece> current = new EnumMap<>(EquipmentSlot.class);
         Map<EquipmentSlot, MeasuredPiece> locked = new EnumMap<>(EquipmentSlot.class);
 
@@ -78,10 +103,17 @@ public final class ArmorEvaluation {
                                                                   Map<EquipmentSlot, Piece> kit,
                                                                   int durabilityThreshold,
                                                                   boolean excludeBinding) {
+        return findBestArmorAgainstKit(player, group(player, pieces, excludeBinding), kit, durabilityThreshold);
+    }
+
+    private static Map<EquipmentSlot, Piece> findBestArmorAgainstKit(Player player,
+                                                                   Map<EquipmentSlot, List<MeasuredPiece>> grouped,
+                                                                   Map<EquipmentSlot, Piece> kit,
+                                                                   int durabilityThreshold) {
         Map<EquipmentSlot, MeasuredPiece> measuredKit = measureKit(player, kit);
         Map<EquipmentSlot, Parameters> context = parameters(measuredKit);
         Map<EquipmentSlot, MeasuredPiece> selected = new EnumMap<>(EquipmentSlot.class);
-        for (Map.Entry<EquipmentSlot, List<MeasuredPiece>> entry : group(player, pieces, excludeBinding).entrySet()) {
+        for (Map.Entry<EquipmentSlot, List<MeasuredPiece>> entry : grouped.entrySet()) {
             selected.put(entry.getKey(), select(entry.getValue(), context, durabilityThreshold));
         }
         return toPieces(selected);
@@ -90,12 +122,16 @@ public final class ArmorEvaluation {
     /** Keeps pieces that become useful after the remaining kit reaches diamond quality. */
     public static Map<EquipmentSlot, Piece> findBestFutureArmor(Player player, List<Piece> pieces,
                                                               int durabilityThreshold, boolean excludeBinding) {
+        return new Evaluation(player, pieces, excludeBinding).findBestFutureArmor(durabilityThreshold);
+    }
+
+    private static Map<EquipmentSlot, Piece> diamondKit() {
         Map<EquipmentSlot, Piece> diamondKit = new EnumMap<>(EquipmentSlot.class);
         diamondKit.put(EquipmentSlot.HEAD, new Piece(-1, new ItemStack(Items.DIAMOND_HELMET), false, false));
         diamondKit.put(EquipmentSlot.CHEST, new Piece(-2, new ItemStack(Items.DIAMOND_CHESTPLATE), false, false));
         diamondKit.put(EquipmentSlot.LEGS, new Piece(-3, new ItemStack(Items.DIAMOND_LEGGINGS), false, false));
         diamondKit.put(EquipmentSlot.FEET, new Piece(-4, new ItemStack(Items.DIAMOND_BOOTS), false, false));
-        return findBestArmorAgainstKit(player, pieces, diamondKit, durabilityThreshold, excludeBinding);
+        return diamondKit;
     }
 
     /** Positive means left is preferable; candidates should normally share an equipment slot. */

@@ -2,10 +2,15 @@ package com.xybakaqaq.flowing.modules.impl.render;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.world.MenuProvider;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
 
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
@@ -45,7 +50,9 @@ public class Crosshair extends Module {
         if (!(module instanceof Crosshair crosshair) || !module.isEnabled()) {
             return;
         }
-        int color = crosshair.colorFor(Minecraft.getInstance().crosshairPickEntity);
+        Minecraft mc = Minecraft.getInstance();
+        if (!canRender(mc)) return;
+        int color = crosshair.colorFor(mc.crosshairPickEntity);
         int cx = g.guiWidth() / 2;
         int cy = g.guiHeight() / 2;
         // black outline, then the colored plus on top
@@ -53,5 +60,18 @@ public class Crosshair extends Module {
         g.fill(cx - 7, cy - 1, cx + 8, cy + 2, 0xB0000000);
         g.fill(cx, cy - 6, cx + 1, cy + 7, color);
         g.fill(cx - 6, cy, cx + 7, cy + 1, color);
+    }
+
+    private static boolean canRender(Minecraft mc) {
+        if (mc.player == null || mc.level == null || mc.gameMode == null || mc.options.hideGui
+                || !mc.options.getCameraType().isFirstPerson() || mc.player.isScoping()
+                || mc.gui.shouldRenderDebugCrosshair()) return false;
+        if (mc.gameMode.getPlayerMode() != GameType.SPECTATOR) return true;
+        if (mc.hitResult instanceof EntityHitResult hit) return hit.getEntity() instanceof MenuProvider;
+        if (mc.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK) {
+            var pos = hit.getBlockPos();
+            return mc.level.getBlockState(pos).getMenuProvider(mc.level, pos) != null;
+        }
+        return false;
     }
 }

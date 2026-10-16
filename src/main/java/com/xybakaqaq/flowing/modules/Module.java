@@ -12,6 +12,7 @@ import net.minecraft.client.Minecraft;
 import com.xybakaqaq.flowing.asm.PatchController;
 import com.xybakaqaq.flowing.config.ConfigManager;
 import com.xybakaqaq.flowing.modules.settings.Setting;
+import com.xybakaqaq.flowing.utils.input.KeyUtil;
 import com.xybakaqaq.flowing.render.hud.Notification;
 
 public abstract class Module {
@@ -79,7 +80,7 @@ public abstract class Module {
     }
 
     public void setKey(int key) {
-        if (key != GLFW.GLFW_KEY_UNKNOWN && (key < GLFW.GLFW_KEY_SPACE || key > GLFW.GLFW_KEY_LAST)) {
+        if (key != GLFW.GLFW_KEY_UNKNOWN && !KeyUtil.isKnownKey(key)) {
             throw new IllegalArgumentException("Invalid module key: " + key);
         }
         if (this.key == key) return;
@@ -111,7 +112,7 @@ public abstract class Module {
 
     /** A held activation is temporary and must not become a startup enabled state. */
     public boolean isPersistentlyEnabled() {
-        return enabled && !bindHeld;
+        return bindHeld ? enabledBeforeHold : enabled;
     }
 
     /** Called once per physical press; key repeats never retrigger a binding. */
@@ -135,7 +136,7 @@ public abstract class Module {
         if (!bindHeld) return;
         bindHeld = false;
         try {
-            setEnabledState(false, enabledBeforeHold, false);
+            setEnabledState(enabledBeforeHold, false, false);
         } catch (RuntimeException | Error failure) {
             bindHeld = true;
             throw failure;

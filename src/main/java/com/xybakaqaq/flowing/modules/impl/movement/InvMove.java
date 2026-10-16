@@ -1,9 +1,11 @@
 package com.xybakaqaq.flowing.modules.impl.movement;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import net.minecraft.client.KeyMapping;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.protocol.Packet;
@@ -24,6 +26,7 @@ import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.utils.movement.MoveUtil;
+import com.xybakaqaq.flowing.utils.input.KeyUtil;
 import com.xybakaqaq.flowing.utils.movement.DeferredActionQueue;
 import com.xybakaqaq.flowing.network.PacketInterceptor;
 
@@ -42,13 +45,17 @@ public class InvMove extends Module {
     private final DeferredActionQueue<Packet<?>> packetBuffer = new DeferredActionQueue<>();
     private LocalPlayer packetOwner;
     private boolean pausedInput;
-    private Map<KeyMapping, Integer> movementKeys = Map.of();
+    private List<KeyMapping> movementKeys = List.of();
     // NeoForge gates KeyMapping.isDown() on the key's conflict context, and
     // movement keys default to IN_GAME (inactive with a screen open) — while
     // this module is on they are switched to UNIVERSAL so our forced key
     // states actually reach KeyboardInput.
     private final Map<KeyMapping, IKeyConflictContext> originalContexts = new HashMap<>();
+    private final Map<KeyMapping, Boolean> originalToggleStates = new HashMap<>();
     private boolean trackedInputs;
+    private boolean forcingSprint;
+    private LocalPlayer inputOwner;
+    private ClientLevel inputLevel;
 
     public InvMove() {
         super("InvMove", "Move while inventory screens are open", Category.MOVEMENT);
@@ -58,12 +65,16 @@ public class InvMove extends Module {
     @Override
     protected void onEnable() {
         trackedInputs = false;
+        forcingSprint = false;
+        originalToggleStates.clear();
+        inputOwner = null;
+        inputLevel = null;
         if (mc.player == null || mc.player != packetOwner || mc.getConnection() == null) {
             packetBuffer.clear();
             packetOwner = null;
             pausedInput = false;
         }
-        movementKeys = MoveUtil.createMovementKeyMap(mc);
+        movementKeys = MoveUtil.createMovementKeys(mc);
         applyUniversalContexts();
     }
 
@@ -71,7 +82,7 @@ public class InvMove extends Module {
         if (!originalContexts.isEmpty()) {
             return;
         }
-        for (KeyMapping mapping : movementKeys.keySet()) {
+        for (KeyMapping mapping : movementKeys) {
             originalContexts.put(mapping, mapping.getKeyConflictContext());
             mapping.setKeyConflictContext(KeyConflictContext.UNIVERSAL);
         }
@@ -79,8 +90,7 @@ public class InvMove extends Module {
 
     @Override
     protected void onDisable() {
-        MoveUtil.restoreMovementKeys(mc, movementKeys);
-        trackedInputs = false;
+        restoreTrackedInputs();
         // Pending close/click actions still drain through a paused tick after disabling.
         originalContexts.forEach(KeyMapping::setKeyConflictContext);
         originalContexts.clear();
@@ -93,12 +103,12 @@ public class InvMove extends Module {
 
     @Override
     public void onTick() {
-        if (mc.player == null || mc.getWindow() == null) {
+        if (mc.player == null || mc.getWindow() == null || !mc.isWindowActive() || mc.getOverlay() != null) {
             resetState();
             return;
         }
         if (movementKeys.isEmpty()) {
-            movementKeys = MoveUtil.createMovementKeyMap(mc);
+            movementKeys = MoveUtil.createMovementKeys(mc);
             if (movementKeys.isEmpty()) {
                 return;
             }
@@ -109,27 +119,62 @@ public class InvMove extends Module {
             return;
         }
 
+        if (trackedInputs && (inputOwner != mc.player || inputLevel != mc.level)) restoreTrackedInputs();
+        if (!trackedInputs) {
+            inputOwner = mc.player;
+            inputLevel = mc.level;
+            if (KeyUtil.isToggleKey(mc, mc.options.keyShift)) {
+                originalToggleStates.put(mc.options.keyShift, KeyUtil.manualSneakState(mc));
+            }
+        }
         MoveUtil.updateMovementKeys(mc, movementKeys, passthroughSneak.isEnabled());
         trackedInputs = true;
 
         if (disableSprintInHandledScreen()) {
-            mc.options.keySprint.setDown(false);
+            if (!forcingSprint && KeyUtil.isToggleKey(mc, mc.options.keySprint)) {
+                originalToggleStates.put(mc.options.keySprint, mc.options.keySprint.isDown());
+            }
+            KeyUtil.setLogicalKeyDown(mc, mc.options.keySprint, false);
+            forcingSprint = true;
             mc.player.setSprinting(false);
-        }
+        } else restoreSprintInput();
 
         // Do not send an artificial CLOSE_WINDOW while input is already moving.
     }
 
     private void resetState() {
-        if (trackedInputs) {
-            MoveUtil.restoreMovementKeys(mc, movementKeys);
-        }
-        trackedInputs = false;
+        restoreTrackedInputs();
         if (mc.player == null || mc.getConnection() == null || mc.player != packetOwner) {
             packetBuffer.clear();
             packetOwner = null;
             pausedInput = false;
         }
+    }
+
+    private void restoreSprintInput() {
+        if (!forcingSprint) return;
+        boolean sameSession = inputOwner == mc.player && inputLevel == mc.level;
+        Boolean original = originalToggleStates.remove(mc.options.keySprint);
+        boolean restored = KeyUtil.isToggleKey(mc, mc.options.keySprint) && original != null
+                ? sameSession && original : KeyUtil.isPhysicalKeyPressed(mc, mc.options.keySprint);
+        KeyUtil.setLogicalKeyDown(mc, mc.options.keySprint, restored);
+        forcingSprint = false;
+    }
+
+    private void restoreTrackedInputs() {
+        if (trackedInputs) {
+            MoveUtil.restoreMovementKeys(mc, movementKeys);
+            restoreSprintInput();
+            boolean sameSession = inputOwner == mc.player && inputLevel == mc.level;
+            originalToggleStates.forEach((mapping, original) -> KeyUtil.setLogicalKeyDown(mc, mapping,
+                    KeyUtil.isToggleKey(mc, mapping) ? sameSession && original
+                            : KeyUtil.isPhysicalKeyPressed(mc, mapping)));
+        }
+        originalToggleStates.clear();
+        trackedInputs = false;
+        forcingSprint = false;
+        inputOwner = null;
+        inputLevel = null;
     }
 
     private static InvMove get() {
@@ -221,6 +266,14 @@ public class InvMove extends Module {
     public static boolean shouldDisableSprint() {
         InvMove module = get();
         return module != null && (module.pausedInput || (module.isEnabled() && module.disableSprintInHandledScreen()));
+    }
+
+    /** A paused container tick must stay empty through all later input modifiers. */
+    public static boolean isInputPaused(ClientInput input) {
+        InvMove module = get();
+        return module != null && module.pausedInput && mc.player != null
+                && module.packetOwner == mc.player && input == mc.player.input
+                && mc.getConnection() != null;
     }
 
     private boolean disableSprintInHandledScreen() {

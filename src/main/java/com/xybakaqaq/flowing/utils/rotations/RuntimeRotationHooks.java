@@ -70,7 +70,7 @@ public final class RuntimeRotationHooks {
         bind("clickgui", "movementVector", value -> {
             Object[] arguments = (Object[]) value;
             ClientInput input = (ClientInput) arguments[0];
-            if (!ClickGUI.blocksMovementInput(input)) return arguments[1];
+            if (!ClickGUI.blocksMovementInput(input) && !InvMove.isInputPaused(input)) return arguments[1];
             input.keyPresses = Input.EMPTY;
             return Vec2.ZERO;
         });
@@ -135,7 +135,7 @@ public final class RuntimeRotationHooks {
     }
 
     private static boolean clearGuiInput(ClientInput input) {
-        if (!ClickGUI.blocksMovementInput(input)) return false;
+        if (!ClickGUI.blocksMovementInput(input) && !InvMove.isInputPaused(input)) return false;
         input.keyPresses = Input.EMPTY;
         // The ClientInput field hook also writes ZERO back before movement is consumed.
         input.getMoveVector();
@@ -196,7 +196,7 @@ public final class RuntimeRotationHooks {
         ClientInput input = (ClientInput) value;
         Input guiKeys = ClickGUI.movementInput(input);
         if (guiKeys != null) input.keyPresses = guiKeys;
-        if (ClickGUI.blocksMovementInput(input)) return Vec2.ZERO;
+        if (ClickGUI.blocksMovementInput(input)) return finishInput(input, Vec2.ZERO);
         input.keyPresses = Velocity.reduceInput(input, input.keyPresses);
         Snapshot saved = MOTION.get().peek();
         Rotation rotation = RotationManager.getSentRotation();
@@ -220,11 +220,17 @@ public final class RuntimeRotationHooks {
     }
 
     private static Vec2 finishInput(ClientInput input, Vec2 movement) {
+        // A queued close/click still needs its paused tick if ClickGUI has since opened.
+        // This only drains existing actions; GUI movement keeps its own physical-key source.
+        Vec2 corrected = InvMove.correctInput(input, movement);
         if (ClickGUI.blocksMovementInput(input)) {
             input.keyPresses = Input.EMPTY;
             return Vec2.ZERO;
         }
-        Vec2 corrected = ClickGUI.ownsMovementInput() ? movement : InvMove.correctInput(input, movement);
+        if (InvMove.isInputPaused(input)) {
+            input.keyPresses = Input.EMPTY;
+            return Vec2.ZERO;
+        }
         Criticals.correctInput(input);
         Speed.correctInput(input, corrected);
         Velocity.correctInput(input);

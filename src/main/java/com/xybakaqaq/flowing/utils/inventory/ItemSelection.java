@@ -6,6 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.effect.MobEffect;
@@ -198,45 +199,89 @@ public final class ItemSelection {
 
     /** Positive means the first stack is preferable; exact ties are left for the planner's slot stability. */
     public static int compare(Player player, ItemStack first, ItemStack second, String categoryOrPreference) {
-        if (first.isEmpty() || second.isEmpty()) return Boolean.compare(!first.isEmpty(), !second.isEmpty());
-        String type = preferenceToCategory(categoryOrPreference);
-        int result;
-        switch (type) {
-            case "weapon", "weapon_sword", "weapon_trident" -> {
-                result = Double.compare(weaponDamage(player, first), weaponDamage(player, second));
-                if (result == 0) result = Double.compare(weaponUtility(player, first), weaponUtility(player, second));
-                if (result == 0) result = Boolean.compare(first.is(ItemTags.SWORDS), second.is(ItemTags.SWORDS));
-                if (result == 0 && type.equals("weapon_trident")) {
-                    result = Double.compare(tridentUtility(player, first), tridentUtility(player, second));
+        return new Evaluation(player).compare(first, second, categoryOrPreference);
+    }
+
+    /** Scores belong to one immutable inventory plan, never to live ItemStack instances across ticks. */
+    public static final class Evaluation {
+        private final Player player;
+        private final Map<ItemStack, Map<String, double[]>> scores = new IdentityHashMap<>();
+        private final Map<Tool, BitSet> harvestableBlocks = new HashMap<>();
+
+        public Evaluation(Player player) { this.player = Objects.requireNonNull(player); }
+
+        private double[] score(ItemStack stack, String type) {
+            String scoreType = type.equals("weapon_sword") ? "weapon" : type;
+            return scores.computeIfAbsent(stack, ignored -> new HashMap<>())
+                    .computeIfAbsent(scoreType, ignored -> switch (scoreType) {
+                        case "weapon", "weapon_trident" -> new double[]{weaponDamage(player, stack),
+                                weaponUtility(player, stack), stack.is(ItemTags.SWORDS) ? 1.0D : 0.0D,
+                                scoreType.equals("weapon_trident") ? tridentUtility(player, stack) : 0.0D};
+                        case "weapon_mace" -> new double[]{maceDamage(player, stack)};
+                        case "tool_pickaxe", "tool_axe", "tool_shovel", "tool_hoe" -> new double[]{
+                                harvestableBlocks(stack).cardinality(), miningSpeed(player, stack), toolUtility(player, stack)};
+                        case "weapon_bow" -> new double[]{bowUtility(player, stack)};
+                        case "weapon_crossbow" -> new double[]{crossbowUtility(player, stack)};
+                        case "rod", "shield" -> new double[]{enchantment(player, stack, Enchantments.UNBREAKING) * 0.4D};
+                        default -> new double[0];
+                    });
+        }
+
+        /** Correct-drop coverage respects ordered component rules and modded block tags. Do not mutate. */
+        BitSet harvestableBlocks(ItemStack stack) {
+            Tool tool = stack.get(DataComponents.TOOL);
+            if (tool == null) return new BitSet();
+            return harvestableBlocks.computeIfAbsent(tool, ignored -> {
+                BitSet blocks = new BitSet();
+                for (Tool.Rule rule : tool.rules()) {
+                    if (!rule.correctForDrops().orElse(false)) continue;
+                    for (Holder<Block> holder : rule.blocks()) {
+                        Block block = holder.value();
+                        BlockState state = block.defaultBlockState();
+                        if (state.requiresCorrectToolForDrops() && tool.isCorrectForDrops(state)) {
+                            int id = BuiltInRegistries.BLOCK.getId(block);
+                            if (id >= 0) blocks.set(id);
+                        }
+                    }
                 }
-            }
-            case "weapon_mace" -> result = Double.compare(maceDamage(player, first), maceDamage(player, second));
-            case "tool_pickaxe", "tool_axe", "tool_shovel", "tool_hoe" -> {
-                result = Double.compare(miningSpeed(player, first), miningSpeed(player, second));
-                if (result == 0) result = Double.compare(toolUtility(player, first), toolUtility(player, second));
-            }
-            case "weapon_bow" -> result = Double.compare(bowUtility(player, first), bowUtility(player, second));
-            case "weapon_crossbow" -> result = Double.compare(crossbowUtility(player, first), crossbowUtility(player, second));
-            case "food" -> result = compareFood(first, second);
-            case "golden_apple" -> result = Boolean.compare(first.is(Items.ENCHANTED_GOLDEN_APPLE),
-                    second.is(Items.ENCHANTED_GOLDEN_APPLE));
-            case "potion" -> result = comparePotion(first, second);
-            case "block" -> result = compareBlock(first, second);
-            case "rod", "shield" -> result = Double.compare(enchantment(player, first, Enchantments.UNBREAKING) * 0.4D,
-                    enchantment(player, second, Enchantments.UNBREAKING) * 0.4D);
-            default -> result = 0;
+                return blocks;
+            });
         }
-        if (result != 0) return result;
-        if (isSingle(type)) {
-            result = Integer.compare(durability(first), durability(second));
+
+        /** Positive means first is preferable; slot stability is applied by the planner. */
+        public int compare(ItemStack first, ItemStack second, String categoryOrPreference) {
+            if (first.isEmpty() || second.isEmpty()) return Boolean.compare(!first.isEmpty(), !second.isEmpty());
+            String type = preferenceToCategory(categoryOrPreference);
+            int result = 0;
+            switch (type) {
+                case "weapon", "weapon_sword", "weapon_trident", "weapon_mace",
+                        "tool_pickaxe", "tool_axe", "tool_shovel", "tool_hoe",
+                        "weapon_bow", "weapon_crossbow", "rod", "shield" -> {
+                    double[] a = score(first, type);
+                    double[] b = score(second, type);
+                    for (int index = 0; index < a.length && result == 0; index++) {
+                        result = Double.compare(a[index], b[index]);
+                    }
+                }
+                case "food" -> result = compareFood(first, second);
+                case "golden_apple" -> result = Boolean.compare(first.is(Items.ENCHANTED_GOLDEN_APPLE),
+                        second.is(Items.ENCHANTED_GOLDEN_APPLE));
+                case "potion" -> result = comparePotion(first, second);
+                case "block" -> result = compareBlock(first, second);
+                default -> result = 0;
+            }
             if (result != 0) return result;
-            var firstEnchantable = first.get(DataComponents.ENCHANTABLE);
-            var secondEnchantable = second.get(DataComponents.ENCHANTABLE);
-            return Integer.compare(firstEnchantable == null ? 0 : firstEnchantable.value(),
-                    secondEnchantable == null ? 0 : secondEnchantable.value());
+            if (isSingle(type)) {
+                result = Integer.compare(durability(first), durability(second));
+                if (result != 0) return result;
+                var firstEnchantable = first.get(DataComponents.ENCHANTABLE);
+                var secondEnchantable = second.get(DataComponents.ENCHANTABLE);
+                return Integer.compare(firstEnchantable == null ? 0 : firstEnchantable.value(),
+                        secondEnchantable == null ? 0 : secondEnchantable.value());
+            }
+            // Finish small stacks first, as LB's inventory comparator does, to free inventory slots.
+            return Integer.compare(second.getCount(), first.getCount());
         }
-        // Finish small stacks first, as LB's inventory comparator does, to free inventory slots.
-        return Integer.compare(second.getCount(), first.getCount());
     }
 
     private static boolean isGoldenApple(ItemStack stack) {

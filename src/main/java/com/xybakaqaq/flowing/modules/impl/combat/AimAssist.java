@@ -2,13 +2,17 @@ package com.xybakaqaq.flowing.modules.impl.combat;
 
 import org.lwjgl.glfw.GLFW;
 
+import java.util.List;
+
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.Vec3;
 
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
@@ -32,8 +36,25 @@ public class AimAssist extends Module {
     private final BooleanSetting hostiles = addSetting(new BooleanSetting("Hostiles", true));
     private final BooleanSetting animals = addSetting(new BooleanSetting("Animals", false));
 
+    private List<LivingEntity> candidates = List.of();
+    private LocalPlayer candidateOwner;
+    private ClientLevel candidateLevel;
+    private int candidateTick = Integer.MIN_VALUE;
+    private double candidateRange;
+    private Vec3 candidateOrigin = Vec3.ZERO;
+
     public AimAssist() {
         super("AimAssist", "Smoothly aims at the nearest valid target", Category.COMBAT);
+    }
+
+    @Override
+    protected void onDisable() { clearCandidates(); }
+
+    private void clearCandidates() {
+        candidates = List.of();
+        candidateOwner = null;
+        candidateLevel = null;
+        candidateTick = Integer.MIN_VALUE;
     }
 
     /**
@@ -44,6 +65,7 @@ public class AimAssist extends Module {
     public void onFrame() {
         if (mc.player == null || mc.level == null || mc.screen != null
                 || !mc.isWindowActive() || mc.getOverlay() != null) {
+            clearCandidates();
             return;
         }
         if (clickOnly.isEnabled() && GLFW.glfwGetMouseButton(mc.getWindow().getWindow(),
@@ -79,8 +101,9 @@ public class AimAssist extends Module {
         double bestDistance = Double.MAX_VALUE;
         float halfFov = fov.getValue().floatValue() * 0.5f;
         float playerYaw = mc.player.getYRot();
-        for (Entity candidate : mc.level.entitiesForRendering()) {
-            if (!(candidate instanceof LivingEntity entity) || !acceptsType(entity)) {
+        refreshCandidates();
+        for (LivingEntity entity : candidates) {
+            if (entity.level() != mc.level || entity.isRemoved() || !acceptsType(entity)) {
                 continue;
             }
             double distance = mc.player.distanceToSqr(entity);
@@ -93,6 +116,20 @@ public class AimAssist extends Module {
             best = entity;
         }
         return best;
+    }
+
+    private void refreshCandidates() {
+        double currentRange = range.getValue();
+        if (candidateOwner == mc.player && candidateLevel == mc.level && candidateTick == mc.player.tickCount
+                && candidateRange == currentRange && candidateOrigin.distanceToSqr(mc.player.position()) < 0.25D) return;
+        candidateOwner = mc.player;
+        candidateLevel = mc.level;
+        candidateTick = mc.player.tickCount;
+        candidateRange = currentRange;
+        candidateOrigin = mc.player.position();
+        // Spatial lookup once per tick; distance, team/bot checks and FOV remain live each frame.
+        candidates = mc.level.getEntitiesOfClass(LivingEntity.class,
+                mc.player.getBoundingBox().inflate(currentRange + 0.5D), entity -> entity != mc.player);
     }
 
     private boolean acceptsType(LivingEntity entity) {

@@ -1,9 +1,6 @@
 package com.xybakaqaq.flowing.utils.movement;
 
-import java.util.LinkedHashMap;
-import java.util.Map;
-
-import com.mojang.blaze3d.platform.InputConstants;
+import java.util.List;
 
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -14,6 +11,7 @@ import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 
 import com.xybakaqaq.flowing.render.gui.ClickGuiScreen;
+import com.xybakaqaq.flowing.utils.input.KeyUtil;
 
 /**
  * Movement-key plumbing for InvMove/Eagle: forces the movement {@link KeyMapping}s
@@ -24,46 +22,39 @@ public final class MoveUtil {
     private MoveUtil() {
     }
 
-    /** Builds the movement key mappings with their bound GLFW key codes. */
-    public static Map<KeyMapping, Integer> createMovementKeyMap(Minecraft mc) {
-        Map<KeyMapping, Integer> movementKeys = new LinkedHashMap<>();
-        addMovementKey(movementKeys, mc.options.keyUp);
-        addMovementKey(movementKeys, mc.options.keyDown);
-        addMovementKey(movementKeys, mc.options.keyLeft);
-        addMovementKey(movementKeys, mc.options.keyRight);
-        addMovementKey(movementKeys, mc.options.keyJump);
-        addMovementKey(movementKeys, mc.options.keyShift);
-        return movementKeys;
+    /** Track mappings, not key codes: rebinding or unbinding takes effect immediately. */
+    public static List<KeyMapping> createMovementKeys(Minecraft mc) {
+        return List.of(mc.options.keyUp, mc.options.keyDown, mc.options.keyLeft,
+                mc.options.keyRight, mc.options.keyJump, mc.options.keyShift);
     }
 
     /** Pushes the physical key state into the movement mappings (sneak optionally forced off). */
-    public static void updateMovementKeys(Minecraft mc, Map<KeyMapping, Integer> movementKeys, boolean passthroughSneak) {
-        long window = mc.getWindow().getWindow();
-        for (Map.Entry<KeyMapping, Integer> entry : movementKeys.entrySet()) {
-            KeyMapping mapping = entry.getKey();
+    public static void updateMovementKeys(Minecraft mc, List<KeyMapping> movementKeys, boolean passthroughSneak) {
+        for (KeyMapping mapping : movementKeys) {
             if (mapping == mc.options.keyShift && !passthroughSneak) {
-                mapping.setDown(false);
+                KeyUtil.setLogicalKeyDown(mc, mapping, false);
                 continue;
             }
-            mapping.setDown(InputConstants.isKeyDown(window, entry.getValue()));
+            KeyUtil.setLogicalKeyDown(mc, mapping, KeyUtil.isPhysicalKeyPressed(mc, mapping));
         }
     }
 
     /** Re-syncs every movement mapping with the physical state (including sneak). */
-    public static void restoreMovementKeys(Minecraft mc, Map<KeyMapping, Integer> movementKeys) {
+    public static void restoreMovementKeys(Minecraft mc, List<KeyMapping> movementKeys) {
         if (mc == null) {
             return;
         }
-        long window = mc.getWindow().getWindow();
-        for (Map.Entry<KeyMapping, Integer> entry : movementKeys.entrySet()) {
-            entry.getKey().setDown(InputConstants.isKeyDown(window, entry.getValue()));
+        for (KeyMapping mapping : movementKeys) {
+            // A released physical key does not cancel a player's manual toggle.
+            if (!KeyUtil.isToggleKey(mc, mapping)) {
+                KeyUtil.setLogicalKeyDown(mc, mapping, KeyUtil.isPhysicalKeyPressed(mc, mapping));
+            }
         }
     }
 
     /** @return whether any movement mapping (optionally ignoring sneak) is held. */
-    public static boolean isMoving(Minecraft mc, Map<KeyMapping, Integer> movementKeys, boolean passthroughSneak) {
-        for (Map.Entry<KeyMapping, Integer> entry : movementKeys.entrySet()) {
-            KeyMapping mapping = entry.getKey();
+    public static boolean isMoving(Minecraft mc, List<KeyMapping> movementKeys, boolean passthroughSneak) {
+        for (KeyMapping mapping : movementKeys) {
             if (mapping == mc.options.keyShift && !passthroughSneak) {
                 continue;
             }
@@ -117,11 +108,4 @@ public final class MoveUtil {
         return mc.options.keyUp.isDown() || mc.options.keyDown.isDown() || mc.options.keyLeft.isDown() || mc.options.keyRight.isDown();
     }
 
-    private static void addMovementKey(Map<KeyMapping, Integer> movementKeys, KeyMapping mapping) {
-        InputConstants.Key key = mapping.getKey();
-        if (key.getType() != InputConstants.Type.KEYSYM || key.getValue() < 0) {
-            return;
-        }
-        movementKeys.put(mapping, key.getValue());
-    }
 }

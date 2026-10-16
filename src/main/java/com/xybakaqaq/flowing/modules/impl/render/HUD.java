@@ -31,6 +31,7 @@ public class HUD extends Module {
     private final BooleanSetting keyList = addSetting(new BooleanSetting("KeyList", true));
     private final BooleanSetting armorHud = addSetting(new BooleanSetting("ArmorHUD", true));
     private final BooleanSetting scoreboard = addSetting(new BooleanSetting("Scoreboard", true));
+    private final BooleanSetting potionHud = addSetting(new BooleanSetting("PotionHUD", true));
     private static final Comparator<Entry> WIDTH_ORDER = Comparator.comparingInt((Entry entry) -> entry.width).reversed();
     private final List<Entry> entries = new ArrayList<>();
     private final List<Entry> enabledEntries = new ArrayList<>();
@@ -47,7 +48,7 @@ public class HUD extends Module {
     }
 
     public HUD() {
-        super("HUD", "Shows module list, target card, keybinds, armor, scoreboard and notifications", Category.RENDER);
+        super("HUD", "Shows module list, target card, keybinds, armor, effects, scoreboard and notifications", Category.RENDER);
         setEnabled(true); // enabled by default
     }
 
@@ -116,6 +117,10 @@ public class HUD extends Module {
 
     public boolean showsScoreboard() {
         return scoreboard.isEnabled();
+    }
+
+    public boolean showsPotionHud() {
+        return potionHud.isEnabled();
     }
 
     public boolean background() {

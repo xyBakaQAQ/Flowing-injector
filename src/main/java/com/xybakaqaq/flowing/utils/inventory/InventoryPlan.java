@@ -2,6 +2,7 @@ package com.xybakaqaq.flowing.utils.inventory;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -16,6 +17,7 @@ import java.util.Set;
 
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
@@ -57,6 +59,7 @@ public final class InventoryPlan {
 
     private final Player player;
     private final Options options;
+    private final ItemSelection.Evaluation evaluation;
     private final List<Entry> entries;
     private final Map<Integer, Entry> playerSlots = new HashMap<>();
     private final Set<Slot> forbiddenSources = new HashSet<>();
@@ -67,12 +70,16 @@ public final class InventoryPlan {
     private final Map<Integer, Slot> assignments = new LinkedHashMap<>();
     private final Map<EquipmentSlot, ArmorEvaluation.Piece> armor;
     private final ItemStack hiddenOffhand;
+    private final ItemStack[] wornArmor = new ItemStack[ARMOR_SLOTS.length];
+    private final double baseAttackDamage;
+    private final double baseAttackSpeed;
     private boolean hiddenOffhandSatisfiesWeapon;
     private String hiddenOffhandSatisfiedCategory;
 
     public InventoryPlan(Player player, List<Slot> slots, Options options) {
         this.player = Objects.requireNonNull(player);
         this.options = Objects.requireNonNull(options);
+        evaluation = new ItemSelection.Evaluation(player);
         List<Entry> snapshot = new ArrayList<>(slots.size());
         for (Slot slot : slots) {
             if (!slot.isActive()) continue;
@@ -85,10 +92,16 @@ public final class InventoryPlan {
         }
         entries = List.copyOf(snapshot);
         hiddenOffhand = playerSlots.containsKey(40) ? ItemStack.EMPTY : player.getOffhandItem().copy();
+        for (int index = 0; index < ARMOR_SLOTS.length; index++) {
+            wornArmor[index] = player.getItemBySlot(ARMOR_SLOTS[index]).copy();
+        }
+        baseAttackDamage = player.getAttributeBaseValue(Attributes.ATTACK_DAMAGE);
+        baseAttackSpeed = player.getAttributeBaseValue(Attributes.ATTACK_SPEED);
         protectSlots();
         armor = Collections.unmodifiableMap(selectArmor());
         assignTargets();
         retainItems();
+        retainToolCapabilities();
         for (Entry entry : entries) {
             boolean unmanagedTool = !options.checkTools()
                     && InventoryUtils.isMiningToolCategory(entry.category());
@@ -128,6 +141,36 @@ public final class InventoryPlan {
 
     public Map<EquipmentSlot, ArmorEvaluation.Piece> armor() {
         return armor;
+    }
+
+    /** Reuse only while contents, layout, equipment and scoring attributes still match. */
+    public boolean matchesSnapshot(Player player, List<Slot> slots, Options options) {
+        if (this.player != player || entries.size() != slots.size() || !sameOptions(options)
+                || baseAttackDamage != player.getAttributeBaseValue(Attributes.ATTACK_DAMAGE)
+                || baseAttackSpeed != player.getAttributeBaseValue(Attributes.ATTACK_SPEED)) return false;
+        for (int index = 0; index < entries.size(); index++) {
+            Entry entry = entries.get(index);
+            Slot slot = slots.get(index);
+            if (entry.slot() != slot || !slot.isActive() || !sameStack(entry.stack(), slot.getItem())
+                    || !entry.category().equals(ItemSelection.category(slot.getItem()))) return false;
+        }
+        if (!playerSlots.containsKey(40) && !sameStack(hiddenOffhand, player.getOffhandItem())) return false;
+        for (int index = 0; index < ARMOR_SLOTS.length; index++) {
+            if (!sameStack(wornArmor[index], player.getItemBySlot(ARMOR_SLOTS[index]))) return false;
+        }
+        return true;
+    }
+
+    private boolean sameOptions(Options other) {
+        return Arrays.equals(options.hotbar, other.hotbar) && options.offhand.equals(other.offhand)
+                && options.checkTools == other.checkTools && options.keepUnknown == other.keepUnknown
+                && options.protectCustom == other.protectCustom && options.durabilityThreshold == other.durabilityThreshold
+                && options.maxBlocks == other.maxBlocks && options.maxArrows == other.maxArrows
+                && options.maxThrowables == other.maxThrowables && options.maxFoodPoints == other.maxFoodPoints;
+    }
+
+    private static boolean sameStack(ItemStack first, ItemStack second) {
+        return first.getCount() == second.getCount() && ItemStack.isSameItemSameComponents(first, second);
     }
 
     private void protectSlots() {
@@ -171,12 +214,11 @@ public final class InventoryPlan {
                 pieces.add(new ArmorEvaluation.Piece(-100 - slot.ordinal(), worn.copy(), true, false));
             }
         }
-        Map<EquipmentSlot, ArmorEvaluation.Piece> current = ArmorEvaluation.findBestArmor(
-                player, pieces, options.durabilityThreshold(), true);
-        Map<EquipmentSlot, ArmorEvaluation.Piece> retainedCurrent = ArmorEvaluation.findBestArmor(
-                player, pieces, Integer.MIN_VALUE, true);
-        Map<EquipmentSlot, ArmorEvaluation.Piece> future = ArmorEvaluation.findBestFutureArmor(
-                player, pieces, Integer.MIN_VALUE, true);
+        ArmorEvaluation.Evaluation armorEvaluation = new ArmorEvaluation.Evaluation(player, pieces, true);
+        Map<EquipmentSlot, ArmorEvaluation.Piece> current = armorEvaluation.findBestArmor(options.durabilityThreshold());
+        Map<EquipmentSlot, ArmorEvaluation.Piece> retainedCurrent = options.durabilityThreshold() == Integer.MIN_VALUE
+                ? current : armorEvaluation.findBestArmor(Integer.MIN_VALUE);
+        Map<EquipmentSlot, ArmorEvaluation.Piece> future = armorEvaluation.findBestFutureArmor(Integer.MIN_VALUE);
         for (Map<EquipmentSlot, ArmorEvaluation.Piece> retained : List.of(current, retainedCurrent, future)) {
             for (ArmorEvaluation.Piece piece : retained.values()) {
                 Entry entry = byMenuSlot.get(piece.slotId());
@@ -194,7 +236,7 @@ public final class InventoryPlan {
         for (Target target : targets) {
             List<Entry> candidates = matching(target.preference(), target.inventoryIndex(), true);
             if (target.inventoryIndex() == 40 && ItemSelection.matchesPreference(hiddenOffhand, target.preference())
-                    && (candidates.isEmpty() || ItemSelection.compare(player, hiddenOffhand,
+                    && (candidates.isEmpty() || evaluation.compare(hiddenOffhand,
                     candidates.getFirst().stack(), target.preference()) >= 0)) {
                 hiddenOffhandSatisfiesWeapon = combatPreference(target.preference())
                         && ItemSelection.matchesPreference(hiddenOffhand, "Weapon");
@@ -247,7 +289,7 @@ public final class InventoryPlan {
             candidates.add(entry);
         }
         candidates.sort((left, right) -> {
-            int quality = ItemSelection.compare(player, left.stack(), right.stack(), preference);
+            int quality = evaluation.compare(left.stack(), right.stack(), preference);
             if (quality != 0) return -quality;
             int inTarget = Boolean.compare(right.playerOwned() && right.inventoryIndex() == destination,
                     left.playerOwned() && left.inventoryIndex() == destination);
@@ -366,7 +408,7 @@ public final class InventoryPlan {
             String groupB = isThrowable(b) ? "throwable" : b;
             int categoryOrder = groupA.compareTo(groupB);
             if (categoryOrder != 0) return categoryOrder;
-            int quality = ItemSelection.compare(player, left.stack(), right.stack(), groupA);
+            int quality = evaluation.compare(left.stack(), right.stack(), groupA);
             if (quality != 0) return -quality;
             int owned = Boolean.compare(right.playerOwned(), left.playerOwned());
             if (owned != 0) return owned;
@@ -374,6 +416,32 @@ public final class InventoryPlan {
             return hotbar != 0 ? hotbar : Integer.compare(left.slot().index, right.slot().index);
         });
         return sorted;
+    }
+
+    private void retainToolCapabilities() {
+        if (!options.checkTools()) return;
+        Map<String, BitSet> covered = new HashMap<>();
+        String offhandCategory = ItemSelection.category(hiddenOffhand);
+        if (InventoryUtils.isMiningToolCategory(offhandCategory)) {
+            covered.put(offhandCategory, (BitSet) evaluation.harvestableBlocks(hiddenOffhand).clone());
+        }
+        for (Entry entry : entries) {
+            if (!InventoryUtils.isMiningToolCategory(entry.category()) || !useful.contains(entry.slot())) continue;
+            covered.computeIfAbsent(entry.category(), ignored -> new BitSet())
+                    .or(evaluation.harvestableBlocks(entry.stack()));
+        }
+        // Different modded tools need not have nested tiers. Retain any missing harvesting capability.
+        for (Entry entry : createSorted()) {
+            if (!InventoryUtils.isMiningToolCategory(entry.category()) || useful.contains(entry.slot())) continue;
+            BitSet known = covered.computeIfAbsent(entry.category(), ignored -> new BitSet());
+            BitSet capabilities = evaluation.harvestableBlocks(entry.stack());
+            BitSet missing = (BitSet) capabilities.clone();
+            missing.andNot(known);
+            if (!missing.isEmpty()) {
+                keep(entry);
+                known.or(capabilities);
+            }
+        }
     }
 
     private static boolean unlimited(String category) {

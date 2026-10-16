@@ -157,7 +157,7 @@ public final class SuperKnockback extends Module {
     private boolean shouldOperate(Entity target) {
         Vec2 movement = owner.input.getMoveVector();
         if (onlyOnMove.isEnabled() && (movement.x == 0.0F && movement.y == 0.0F
-                || onlyForward.isEnabled() && movement.x != 0.0F)) return false;
+                || onlyForward.isEnabled() && (movement.y <= 0.0F || movement.x != 0.0F))) return false;
         return (!onlyFacing.isEnabled() || target.getLookAngle().dot(owner.position().subtract(target.position())) < 0.0)
                 && (!onlyOnGround.isEnabled() || owner.onGround())
                 && (!notInWater.isEnabled() || !owner.isInWater()

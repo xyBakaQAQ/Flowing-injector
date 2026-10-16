@@ -55,6 +55,12 @@ public final class UiFont {
         return FONT;
     }
 
+    /** Validate atlas ownership once before drawing, rather than for every measured glyph. */
+    public static void beginFrame() {
+        RenderSystem.assertOnRenderThread();
+        if (current != null && !current.isOpen()) close();
+    }
+
     /** Release only this font's atlases. Call between frames during client cleanup. */
     public static void close() {
         if (!RenderSystem.isOnRenderThread()) {
@@ -68,7 +74,7 @@ public final class UiFont {
 
     private static FontSet fontSet() {
         RenderSystem.assertOnRenderThread();
-        if (current != null && !current.isOpen()) close();
+        if (current != null && current.closed) current = null;
         if (current == null) {
             current = new SmoothFontSet(Minecraft.getInstance().getTextureManager(), ++generation);
         }

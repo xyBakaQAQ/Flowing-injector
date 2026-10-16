@@ -1,9 +1,14 @@
 package com.xybakaqaq.flowing.modules.impl.combat;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.PlayerInfo;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.TextColor;
@@ -24,6 +29,7 @@ import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
  * alone. Detection can use scoreboard teams, tab list colors or dyed armor.
  */
 public class Teams extends Module {
+    private static final int MAX_TAB_COLORS = 256;
     private final BooleanSetting scoreboard = addSetting(new BooleanSetting("Scoreboard", true));
     private final BooleanSetting tabColor = addSetting(new BooleanSetting("TabColor", true));
     private final BooleanSetting armorColor = addSetting(new BooleanSetting("ArmorColor", true));
@@ -32,6 +38,12 @@ public class Teams extends Module {
     private final BooleanSetting leggings = addSetting(new BooleanSetting("Leggings", false));
     private final BooleanSetting boots = addSetting(new BooleanSetting("Boots", false));
 
+    private final Map<UUID, TabColor> tabColors = new LinkedHashMap<>(32, 0.75F, true);
+    private LocalPlayer colorOwner;
+    private ClientLevel colorLevel;
+    private ClientPacketListener colorConnection;
+    private int colorTick = Integer.MIN_VALUE;
+
     public Teams() {
         super("Teams", "Don't target teammates", Category.COMBAT);
         for (BooleanSetting setting : new BooleanSetting[]{helmet, chestplate, leggings, boots}) {
@@ -39,6 +51,29 @@ public class Teams extends Module {
             setting.visibleWhen(armorColor::isEnabled);
         }
         setEnabled(true); // enabled by default
+    }
+
+    @Override
+    public void onTick() { synchronizeTabColors(mc); }
+
+    @Override
+    protected void onDisable() {
+        tabColors.clear();
+        colorOwner = null;
+        colorLevel = null;
+        colorConnection = null;
+        colorTick = Integer.MIN_VALUE;
+    }
+
+    private void synchronizeTabColors(Minecraft mc) {
+        int tick = mc.player == null ? Integer.MIN_VALUE : mc.player.tickCount;
+        if (colorOwner == mc.player && colorLevel == mc.level
+                && colorConnection == mc.getConnection() && colorTick == tick) return;
+        tabColors.clear();
+        colorOwner = mc.player;
+        colorLevel = mc.level;
+        colorConnection = mc.getConnection();
+        colorTick = tick;
     }
 
     /** @return whether the entity is a teammate of the local player. */
@@ -54,7 +89,7 @@ public class Teams extends Module {
         if (module.scoreboard.isEnabled() && sameTeam(mc, entity)) {
             return true;
         }
-        if (module.tabColor.isEnabled() && sameTabColor(mc, entity)) {
+        if (module.tabColor.isEnabled() && module.sameTabColor(mc, entity)) {
             return true;
         }
         return module.armorColor.isEnabled() && module.sameArmorColor(mc.player, player);
@@ -90,7 +125,7 @@ public class Teams extends Module {
         return self != null && other != null && (self == other || self.isAlliedTo(other));
     }
 
-    private static boolean sameTabColor(Minecraft mc, Entity entity) {
+    private boolean sameTabColor(Minecraft mc, Entity entity) {
         Integer self = null;
         if (mc.player != null) {
             self = tabNameColor(mc, mc.player.getUUID());
@@ -100,15 +135,23 @@ public class Teams extends Module {
     }
 
     /** @return the first text color of the player's tab list entry, or null. */
-    private static Integer tabNameColor(Minecraft mc, UUID uuid) {
+    private Integer tabNameColor(Minecraft mc, UUID uuid) {
+        synchronizeTabColors(mc);
         if (mc.getConnection() == null) {
             return null;
         }
         PlayerInfo info = mc.getConnection().getPlayerInfo(uuid);
-        if (info == null || info.getTabListDisplayName() == null) {
+        if (info == null) {
+            tabColors.remove(uuid);
             return null;
         }
-        return firstColor(info.getTabListDisplayName());
+        Component component = info.getTabListDisplayName();
+        TabColor cached = tabColors.get(uuid);
+        if (cached != null && cached.info() == info && cached.component() == component) return cached.color();
+        Integer color = component == null ? null : firstColor(component);
+        tabColors.put(uuid, new TabColor(info, component, color));
+        if (tabColors.size() > MAX_TAB_COLORS) tabColors.remove(tabColors.keySet().iterator().next());
+        return color;
     }
 
     private static Integer firstColor(Component component) {
@@ -124,4 +167,6 @@ public class Teams extends Module {
         }
         return null;
     }
+
+    private record TabColor(PlayerInfo info, Component component, Integer color) {}
 }

@@ -2,6 +2,7 @@ package com.xybakaqaq.flowing.utils.render;
 
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
 
@@ -23,6 +24,7 @@ import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexFormat;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
@@ -74,6 +76,8 @@ public final class ChamsRenderer {
             """;
 
     private static TextureTarget capture;
+    private static CaptureBuffers captureBuffers;
+    private static ClientLevel ownerLevel;
     private static boolean rendering;
     private static boolean unavailable;
     private static boolean closeRequested;
@@ -81,11 +85,29 @@ public final class ChamsRenderer {
     private ChamsRenderer() {
     }
 
-    public static void render(RenderLevelStageEvent.AfterLevel event) {
+    /** Also runs on menu frames, so disconnects release resources without an AfterLevel event. */
+    public static void beginFrame() {
+        RenderSystem.assertOnRenderThread();
+        syncWorld();
+        if (captureBuffers != null) captureBuffers.beginFrame();
+    }
+
+    private static void syncWorld() {
         Minecraft mc = Minecraft.getInstance();
         Chams chams = ModuleManager.getInstance().getModule(Chams.class);
         if (chams == null || !chams.isEnabled() || mc.level == null || mc.player == null) {
-            if (capture != null || unavailable) close();
+            if (capture != null || captureBuffers != null || ownerLevel != null || unavailable) close();
+        } else if (ownerLevel != mc.level) {
+            close();
+            ownerLevel = mc.level;
+        }
+    }
+
+    public static void render(RenderLevelStageEvent.AfterLevel event) {
+        Minecraft mc = Minecraft.getInstance();
+        syncWorld();
+        Chams chams = ModuleManager.getInstance().getModule(Chams.class);
+        if (chams == null || !chams.isEnabled() || mc.level == null || mc.player == null) {
             return;
         }
         if (rendering || unavailable) return;
@@ -128,15 +150,15 @@ public final class ChamsRenderer {
                 // Keep camera rotation in the same shader transform as vanilla; baking it
                 // into model vertices would also rotate their lighting normals and fog axes.
                 modelView.mul(event.getModelViewMatrix());
-                try (CaptureBuffers buffers = new CaptureBuffers()) {
-                    for (Entity entity : entities) {
-                        float partialTick = event.getPartialTick().getGameTimeDeltaPartialTick(
-                                !mc.level.tickRateManager().isEntityFrozen(entity));
-                        renderEntity(dispatcher, entity, partialTick, camera, buffers);
-                    }
-                    // Finish with both the private attachments and world transform active.
-                    buffers.endBatch();
+                if (captureBuffers == null) captureBuffers = new CaptureBuffers();
+                for (Entity entity : entities) {
+                    captureBuffers.beginEntity();
+                    float partialTick = event.getPartialTick().getGameTimeDeltaPartialTick(
+                            !mc.level.tickRateManager().isEntityFrozen(entity));
+                    renderEntity(dispatcher, entity, partialTick, camera, captureBuffers);
                 }
+                // Finish with both the private attachments and world transform active.
+                captureBuffers.endBatch();
             } finally {
                 modelView.popMatrix();
             }
@@ -146,10 +168,21 @@ public final class ChamsRenderer {
         } catch (RuntimeException exception) {
             unavailable = true;
             FileLogger.INSTANCE.warn("Chams rendering disabled: {}", exception.toString());
+        } catch (Error error) {
+            unavailable = true;
+            throw error;
         } finally {
             RenderSystem.outputColorTextureOverride = oldColor;
             RenderSystem.outputDepthTextureOverride = oldDepth;
             rendering = false;
+            if (captureBuffers != null) {
+                try {
+                    captureBuffers.resetFrame();
+                } catch (RuntimeException exception) {
+                    unavailable = true;
+                    FileLogger.INSTANCE.warn("Chams capture reset failed: {}", exception.toString());
+                }
+            }
             // Opening an empty main pass restores the viewport, without drawing or clearing it.
             try (RenderPass ignored = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
                     () -> "Restore viewport after Chams", main.getColorTextureView(), OptionalInt.empty(),
@@ -159,6 +192,7 @@ public final class ChamsRenderer {
                 unavailable = true;
             } finally {
                 if (closeRequested) close();
+                else if (unavailable) releaseResources();
             }
         }
     }
@@ -220,25 +254,90 @@ public final class ChamsRenderer {
             closeRequested = true;
             return;
         }
-        if (capture != null) {
-            capture.destroyBuffers();
-            capture = null;
-        }
+        releaseResources();
+        ownerLevel = null;
         unavailable = false;
         closeRequested = false;
     }
 
+    private static void releaseResources() {
+        try {
+            if (captureBuffers != null) {
+                CaptureBuffers previous = captureBuffers;
+                captureBuffers = null;
+                previous.close();
+            }
+        } finally {
+            if (capture != null) {
+                TextureTarget previous = capture;
+                capture = null;
+                previous.destroyBuffers();
+            }
+        }
+    }
+
     /** Fixed buffers keep armor/item foil's concurrent vertex consumers valid until submission. */
     private static final class CaptureBuffers extends MultiBufferSource.BufferSource implements AutoCloseable {
+        private static final int MAX_TYPES = 64;
+        private static final long MAX_BUFFER_BYTES = 1024L * 1024L;
+        private static final long UNUSED_FRAMES = 120;
+        private final Map<RenderType, Long> lastUsed = new java.util.HashMap<>();
+        private long frame;
+
         private CaptureBuffers() {
-            super(new ByteBufferBuilder(1536), new LinkedHashMap<>());
+            super(new CaptureBuffer(1536), new LinkedHashMap<>());
+        }
+
+        void beginFrame() {
+            ++frame;
+            var entries = fixedBuffers.entrySet().iterator();
+            while (entries.hasNext()) {
+                var entry = entries.next();
+                if (frame - lastUsed.getOrDefault(entry.getKey(), 0L) <= UNUSED_FRAMES) continue;
+                entry.getValue().close();
+                lastUsed.remove(entry.getKey());
+                entries.remove();
+            }
+        }
+
+        void beginEntity() {
+            // Leave room for one model's skin, equipment and glint consumers. Flush only
+            // between models: flushing inside getBuffer can invalidate paired consumers.
+            if (startedBuilders.size() >= MAX_TYPES - 16) {
+                endBatch();
+                return;
+            }
+            for (ByteBufferBuilder buffer : fixedBuffers.values()) {
+                if (((CaptureBuffer) buffer).reservedBytes >= MAX_BUFFER_BYTES / 2) {
+                    endBatch();
+                    return;
+                }
+            }
         }
 
         @Override
         public VertexConsumer getBuffer(RenderType renderType) {
-            fixedBuffers.computeIfAbsent(renderType,
-                    type -> new ByteBufferBuilder(Math.clamp(type.bufferSize(), 1536, 16384)));
+            ByteBufferBuilder retained = fixedBuffers.remove(renderType);
+            if (retained == null) {
+                if (fixedBuffers.size() >= MAX_TYPES) evictIdleBuffer();
+                retained = new CaptureBuffer(Math.clamp(renderType.bufferSize(), 1536, 16384));
+            }
+            fixedBuffers.put(renderType, retained);
+            lastUsed.put(renderType, frame);
             return super.getBuffer(renderType);
+        }
+
+        private void evictIdleBuffer() {
+            var entries = fixedBuffers.entrySet().iterator();
+            while (entries.hasNext()) {
+                var entry = entries.next();
+                if (startedBuilders.containsKey(entry.getKey())) continue;
+                entry.getValue().close();
+                lastUsed.remove(entry.getKey());
+                entries.remove();
+                return;
+            }
+            throw new IllegalStateException("Chams model exceeds the bounded capture buffer cache");
         }
 
         @Override
@@ -252,6 +351,23 @@ public final class ChamsRenderer {
             for (RenderType type : fixedBuffers.keySet()) {
                 if (type.getName().contains("glint")) super.endBatch(type);
             }
+            for (ByteBufferBuilder buffer : fixedBuffers.values()) ((CaptureBuffer) buffer).reservedBytes = 0;
+        }
+
+        void resetFrame() {
+            startedBuilders.clear();
+            lastSharedType = null;
+            reset(sharedBuffer);
+            for (ByteBufferBuilder buffer : fixedBuffers.values()) reset(buffer);
+        }
+
+        private static void reset(ByteBufferBuilder buffer) {
+            // discard() invalidates outstanding results, but retains unbuilt vertices.
+            // Closing a result containing those vertices also rewinds their write offset.
+            buffer.discard();
+            try (ByteBufferBuilder.Result ignored = buffer.build()) {
+            }
+            ((CaptureBuffer) buffer).reservedBytes = 0;
         }
 
         @Override
@@ -259,9 +375,27 @@ public final class ChamsRenderer {
             // On a failed model draw discard incomplete geometry instead of submitting it to
             // the main target. These builders are entirely separate from the game's buffers.
             startedBuilders.clear();
+            lastSharedType = null;
             fixedBuffers.values().forEach(ByteBufferBuilder::close);
             fixedBuffers.clear();
+            lastUsed.clear();
             sharedBuffer.close();
+        }
+
+        /** Bound retained native storage, and flush large batches between complete models. */
+        private static final class CaptureBuffer extends ByteBufferBuilder {
+            private long reservedBytes;
+
+            CaptureBuffer(int size) {
+                super(size, MAX_BUFFER_BYTES);
+            }
+
+            @Override
+            public long reserve(int bytes) {
+                long address = super.reserve(bytes);
+                reservedBytes += bytes;
+                return address;
+            }
         }
     }
 }

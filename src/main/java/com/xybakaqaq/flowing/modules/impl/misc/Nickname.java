@@ -306,16 +306,17 @@ public final class Nickname extends Module {
         private static List<Match> findMatches(String text, Identity identity) {
             List<Match> matches = null;
             for (int offset = 0; offset < text.length();) {
-                // A nickname may contain the actual username. Shield its full span so repeated
-                // render/measure/layout passes never expand the replacement a second time.
-                if (text.startsWith(identity.nickname, offset)) {
-                    offset += identity.nickname.length();
-                    continue;
-                }
                 int length = 0;
                 if (!identity.player.isEmpty() && text.startsWith(identity.player, offset)) length = identity.player.length();
                 if (!identity.account.isEmpty() && identity.account.length() > length
                         && text.startsWith(identity.account, offset)) length = identity.account.length();
+                // A nickname may contain the actual username. Shield its full span so repeated
+                // render/measure/layout passes never expand the replacement a second time.
+                // A longer real name must win when the nickname is only its prefix.
+                if (text.startsWith(identity.nickname, offset) && identity.nickname.length() >= length) {
+                    offset += identity.nickname.length();
+                    continue;
+                }
                 if (length == 0) {
                     offset++;
                 } else {

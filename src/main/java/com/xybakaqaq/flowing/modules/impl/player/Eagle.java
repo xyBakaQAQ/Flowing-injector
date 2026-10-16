@@ -10,6 +10,7 @@ import com.xybakaqaq.flowing.modules.settings.NumberSetting;
 import com.xybakaqaq.flowing.utils.inventory.InventoryUtils;
 import com.xybakaqaq.flowing.utils.input.KeyUtil;
 import com.xybakaqaq.flowing.utils.movement.MoveUtil;
+import com.xybakaqaq.flowing.utils.rotations.RotationManager;
 
 /**
  * Eagle: sneaks automatically at block edges while bridging.
@@ -25,8 +26,8 @@ public class Eagle extends Module {
     private final NumberSetting pitch = addSetting(new NumberSetting("Pitch", 45, 0, 90, 1));
 
     private boolean forcingSneak;
-    private float lastForward;
-    private float lastSideways;
+    private float lastWorldX;
+    private float lastWorldZ;
 
     public Eagle() {
         super("Eagle", "Automatically sneaks at block edges", Category.PLAYER);
@@ -40,7 +41,8 @@ public class Eagle extends Module {
 
     @Override
     public void onTick() {
-        if (mc.player == null || mc.level == null || mc.screen != null) {
+        if (mc.player == null || mc.level == null || mc.screen != null
+                || !mc.isWindowActive() || mc.getOverlay() != null) {
             resetState();
             return;
         }
@@ -61,15 +63,20 @@ public class Eagle extends Module {
         boolean moving = MoveUtil.isInputtingMovement(mc);
         boolean pressingMovementKeys = MoveUtil.isPressingMovementKeys(mc);
         if (moving) {
-            lastForward = mc.player.input.getMoveVector().y;
-            lastSideways = mc.player.input.getMoveVector().x;
+            float forward = mc.player.input.getMoveVector().y;
+            float sideways = mc.player.input.getMoveVector().x;
+            Float movementYaw = RotationManager.getMovementYaw();
+            float yawRadians = (movementYaw == null ? mc.player.getYRot() : movementYaw) * Mth.DEG_TO_RAD;
+            // Corrected input is expressed in the physics yaw, not the restored camera yaw.
+            lastWorldX = -Mth.sin(yawRadians) * forward + Mth.cos(yawRadians) * sideways;
+            lastWorldZ = Mth.cos(yawRadians) * forward + Mth.sin(yawRadians) * sideways;
         } else if (!pressingMovementKeys && !forcingSneak) {
             resetState();
             return;
         }
 
-        if (shouldSneakAtEdge(lastForward, lastSideways)) {
-            mc.options.keyShift.setDown(true);
+        if (shouldSneakAtEdge(lastWorldX, lastWorldZ)) {
+            KeyUtil.forceAutomaticSneak(mc, this);
             forcingSneak = true;
             return;
         }
@@ -77,18 +84,14 @@ public class Eagle extends Module {
         resetState();
     }
 
-    private boolean shouldSneakAtEdge(float forward, float sideways) {
-        float length = Mth.sqrt(forward * forward + sideways * sideways);
+    private boolean shouldSneakAtEdge(float worldX, float worldZ) {
+        float length = Mth.sqrt(worldX * worldX + worldZ * worldZ);
         if (length <= 0.0F) {
             return false;
         }
 
-        float normalizedForward = forward / length;
-        float normalizedSideways = sideways / length;
-        float yawRadians = mc.player.getYRot() * 0.017453292F;
-
-        double offsetX = (-Mth.sin(yawRadians) * normalizedForward + Mth.cos(yawRadians) * normalizedSideways) * EDGE_CHECK_DISTANCE;
-        double offsetZ = (Mth.cos(yawRadians) * normalizedForward + Mth.sin(yawRadians) * normalizedSideways) * EDGE_CHECK_DISTANCE;
+        double offsetX = worldX / length * EDGE_CHECK_DISTANCE;
+        double offsetZ = worldZ / length * EDGE_CHECK_DISTANCE;
 
         AABB supportBox = mc.player.getBoundingBox()
                 .move(offsetX, -EDGE_CHECK_DROP, offsetZ)
@@ -108,17 +111,15 @@ public class Eagle extends Module {
     }
 
     private void clearMovementState() {
-        lastForward = 0.0F;
-        lastSideways = 0.0F;
+        lastWorldX = 0.0F;
+        lastWorldZ = 0.0F;
     }
 
     private void releaseSneak() {
         if (!forcingSneak) {
             return;
         }
-        if (!KeyUtil.isPhysicalKeyPressed(mc, mc.options.keyShift)) {
-            mc.options.keyShift.setDown(false);
-        }
+        KeyUtil.releaseAutomaticSneak(mc, this);
         forcingSneak = false;
     }
 }
