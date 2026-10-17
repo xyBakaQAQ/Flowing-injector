@@ -126,6 +126,8 @@ public final class SuperKnockback extends Module {
 
     /** Runs before vanilla sends the attack and resets attack strength. */
     public static void onAttack(Entity target) {
+        KillAura aura = ModuleManager.getInstance().getModule(KillAura.class);
+        if (aura != null && aura.isScanRangeAttack(target)) return;
         SuperKnockback module = get();
         if (module == null || !module.active() || module.stage != Stage.IDLE
                 || !(target instanceof LivingEntity living) || !TargetUtils.isValid(target)
