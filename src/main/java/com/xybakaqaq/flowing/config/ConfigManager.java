@@ -670,7 +670,7 @@ public final class ConfigManager {
             var appliedRanges = new HashSet<NumberSetting>();
             for (Setting<?> setting : module.getSettings()) {
                 if (appliedRanges.contains(setting)) continue;
-                JsonElement value = settings.get(setting.getName());
+                JsonElement value = moduleSettingValue(module, settings, setting);
                 if (value != null) {
                     try {
                         if (setting instanceof NumberSetting number && number.getMaximumSetting() != null
@@ -694,6 +694,15 @@ public final class ConfigManager {
         if (object.has("enabled")) {
             module.setEnabled(booleanValue(object.get("enabled")));
         }
+    }
+
+    private static JsonElement moduleSettingValue(Module module, JsonObject settings, Setting<?> setting) {
+        JsonElement value = settings.get(setting.getName());
+        // KillAura called its close-target range AimRange in older profiles.
+        if (value == null && module.getName().equals("KillAura") && setting.getName().equals("Range")) {
+            return settings.get("AimRange");
+        }
+        return value;
     }
 
     @SuppressWarnings("unchecked")
@@ -829,7 +838,7 @@ public final class ConfigManager {
                 JsonObject settings = objectValue(values.get("settings"));
                 if (settings == null) continue;
                 for (Setting<?> setting : module.getSettings()) {
-                    JsonElement value = settings.get(setting.getName());
+                    JsonElement value = moduleSettingValue(module, settings, setting);
                     if (value == null) continue;
                     try {
                         validateSetting(setting, value);

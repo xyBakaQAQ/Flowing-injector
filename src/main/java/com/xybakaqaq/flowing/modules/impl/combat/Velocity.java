@@ -51,7 +51,8 @@ import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * JumpReset requests a sprint jump, Reduce attacks after knockback, and Lag defers incoming traffic.
+ * Simple scales received knockback, JumpReset requests a sprint jump,
+ * Reduce attacks after knockback, and Lag defers incoming traffic.
  * Hooks stay installed, so toggling never retransforms packet classes.
  */
 public final class Velocity extends Module {
@@ -59,7 +60,7 @@ public final class Velocity extends Module {
     private static final int DAMAGE_WINDOW_TICKS = 10;
     private static final ThreadLocal<Boolean> REPLAYING = ThreadLocal.withInitial(() -> false);
 
-    private final ModeSetting mode = addSetting(new ModeSetting("Mode", "JumpReset", "JumpReset", "Reduce", "Lag"));
+    private final ModeSetting mode = addSetting(new ModeSetting("Mode", "JumpReset", "JumpReset", "Reduce", "Lag", "Simple"));
     private final NumberSetting chance = addSetting(new NumberSetting("Chance", 100, 0, 100, 1));
     private final BooleanSetting byHits = addSetting(new BooleanSetting("JumpByReceivedHits", false));
     private final NumberSetting minHits = addSetting(new NumberSetting("MinHitsUntilJump", 2, 0, 10, 1));
@@ -106,20 +107,23 @@ public final class Velocity extends Module {
     private long drainSerial;
 
     public Velocity() {
-        super("Velocity", "Reduces knockback using jump resets, attack reduction or delayed packets", Category.COMBAT);
+        super("Velocity", "Reduces knockback directly, using jump resets, attack reduction or delayed packets", Category.COMBAT);
         minHits.linkMaximum(maxHits);
         minTicks.linkMaximum(maxTicks);
         lagTimeMin.linkMaximum(lagTimeMax);
         minAttackCount.linkMaximum(maxAttackCount);
         for (var setting : getSettings()) {
-            if (setting == mode) continue;
+            if (setting == mode || setting == reduceHorizontal || setting == reduceVertical
+                    || setting == considerExplosion) continue;
             boolean lagSetting = setting == lagTimeMin || setting == lagTimeMax
-                    || setting == lagJumpReset || setting == considerExplosion;
-            boolean reduceSetting = setting == minAttackCount || setting == maxAttackCount
-                    || setting == reduceHorizontal || setting == reduceVertical;
+                    || setting == lagJumpReset;
+            boolean reduceSetting = setting == minAttackCount || setting == maxAttackCount;
             String group = lagSetting ? "Lag" : reduceSetting ? "Reduce" : "JumpReset";
             setting.inGroup(group).visibleWhen(() -> mode.is(group));
         }
+        reduceHorizontal.inGroup("Knockback").visibleWhen(() -> mode.is("Simple") || mode.is("Reduce"));
+        reduceVertical.inGroup("Knockback").visibleWhen(() -> mode.is("Simple") || mode.is("Reduce"));
+        considerExplosion.inGroup("Explosions").visibleWhen(() -> mode.is("Simple") || mode.is("Lag"));
         minHits.visibleWhen(() -> mode.is("JumpReset") && byHits.isEnabled());
         maxHits.visibleWhen(() -> mode.is("JumpReset") && byHits.isEnabled());
         minTicks.visibleWhen(() -> mode.is("JumpReset") && byDelay.isEnabled() && !byHits.isEnabled());
@@ -241,7 +245,11 @@ public final class Velocity extends Module {
         synchronized (module.queueLock) {
             if (!module.synchronizeSession()) return;
         }
-        if (module.mode.is("JumpReset")) {
+        if (module.mode.is("Simple")) {
+            // Vanilla has just replaced the local player's velocity with the packet's motion.
+            mc.player.setDeltaMovement(mc.player.getDeltaMovement().multiply(
+                    module.reduceHorizontal.getValue(), module.reduceVertical.getValue(), module.reduceHorizontal.getValue()));
+        } else if (module.mode.is("JumpReset")) {
             module.state.observeMotion(packet.getXa(), packet.getYa(), packet.getZa());
         } else if (module.mode.is("Reduce")) {
             boolean damaged = module.damageTick != Integer.MIN_VALUE
@@ -351,6 +359,16 @@ public final class Velocity extends Module {
         if (module == null || !mc.isSameThread()) return;
         synchronized (module.queueLock) {
             if (!module.synchronizeSession()) return;
+            if (module.isEnabled() && module.mode.is("Simple") && module.considerExplosion.isEnabled()
+                    && packet instanceof ClientboundExplodePacket explosion) {
+                // Explosion motion is additive. Scale only its impulse, preserving existing
+                // movement as well as vanilla's sound, particles and other explosion effects.
+                explosion.playerKnockback().ifPresent(knockback -> mc.player.setDeltaMovement(
+                        mc.player.getDeltaMovement().add(knockback.multiply(
+                                module.reduceHorizontal.getValue() - 1.0,
+                                module.reduceVertical.getValue() - 1.0,
+                                module.reduceHorizontal.getValue() - 1.0))));
+            }
             if (module.mode.is("Reduce") && module.mustFlush(packet)) {
                 module.resetReduce();
             } else if (module.isEnabled() && module.mode.is("Reduce")

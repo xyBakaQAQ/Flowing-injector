@@ -93,6 +93,15 @@ public final class RotationManager {
 
     /** Prepare this tick's placement rotation before input/interaction instead of one frame later. */
     public static Rotation advanceForPlacement() {
+        return advanceForInteraction();
+    }
+
+    /** Prepare this tick's attack ray without advancing the same target again on the post-tick. */
+    public static Rotation advanceForAttack() {
+        return advanceForInteraction();
+    }
+
+    private static Rotation advanceForInteraction() {
         if (target == null) return sentRotation;
         int acceptedPriority = priority;
         advance();
