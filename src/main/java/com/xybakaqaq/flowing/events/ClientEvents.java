@@ -77,6 +77,7 @@ public class ClientEvents {
     public void onRenderFrame(RenderFrameEvent.Pre event) {
         UiFont.beginFrame();
         ChamsRenderer.beginFrame();
+        Lb2dEspRenderer.beginFrame();
     }
 
     @SubscribeEvent

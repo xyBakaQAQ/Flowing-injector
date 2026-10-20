@@ -21,11 +21,13 @@ package com.xybakaqaq.flowing.utils.render;
 
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.platform.DepthTestFunction;
+import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.RenderType;
@@ -40,6 +42,10 @@ import com.xybakaqaq.flowing.modules.impl.render.ESP;
 
 /** LiquidBounce's yaw-facing legacy corner markers, adapted to Minecraft 1.21.8's render buffers. */
 public final class Lb2dEspRenderer {
+    private static ByteBufferBuilder vertexBuffer;
+    private static MultiBufferSource.BufferSource buffers;
+    private static ClientLevel bufferLevel;
+
     /** Initialize graphics resources only after render() confirms that lb2d is enabled. */
     private static final class RenderResources {
         private static final RenderPipeline PIPELINE = RenderPipeline.builder(RenderPipelines.DEBUG_FILLED_SNIPPET)
@@ -84,6 +90,21 @@ public final class Lb2dEspRenderer {
     private Lb2dEspRenderer() {
     }
 
+    /** Release the private native buffer when switching worlds, disabling ESP or returning to menus. */
+    public static void beginFrame() {
+        Minecraft mc = Minecraft.getInstance();
+        ESP esp = ModuleManager.getInstance().getModule(ESP.class);
+        if (mc.level != bufferLevel || mc.level == null || mc.player == null
+                || esp == null || !esp.isEnabled() || !esp.isLb2d()) {
+            buffers = null;
+            bufferLevel = null;
+            if (vertexBuffer != null) {
+                vertexBuffer.close();
+                vertexBuffer = null;
+            }
+        }
+    }
+
     public static void render(RenderLevelStageEvent.AfterLevel event) {
         Minecraft mc = Minecraft.getInstance();
         ESP esp = ModuleManager.getInstance().getModule(ESP.class);
@@ -94,7 +115,14 @@ public final class Lb2dEspRenderer {
         PoseStack pose = new PoseStack();
         pose.mulPose(event.getModelViewMatrix());
         Vec3 camera = event.getCamera().getPosition();
-        MultiBufferSource.BufferSource buffers = mc.renderBuffers().bufferSource();
+        // Iris can replace the shared source with FullyBufferedMultiBufferSource,
+        // whose endBatch(RenderType) is a no-op. Our camera-relative vertices must
+        // draw now, before another frame or render stage changes the transforms.
+        if (buffers == null) {
+            vertexBuffer = new ByteBufferBuilder(4096);
+            buffers = MultiBufferSource.immediate(vertexBuffer);
+            bufferLevel = mc.level;
+        }
         VertexConsumer vertices = buffers.getBuffer(RenderResources.RENDER_TYPE);
         float scale = esp.lb2dScale();
         int background = esp.lb2dBackgroundAlpha() << 24;
