@@ -45,6 +45,11 @@ public class ClientPacketListenerPatch {
 
     @Inject(method = "handleMovePlayer",
             desc = "(Lnet/minecraft/network/protocol/game/ClientboundPlayerPositionPacket;)V",
+            callback = "prop-observe:flowing.callback.fucker.positionBefore", returnValue = "")
+    public static void beforePositionHook() {}
+
+    @Inject(method = "handleMovePlayer",
+            desc = "(Lnet/minecraft/network/protocol/game/ClientboundPlayerPositionPacket;)V",
             at = Inject.At.RETURN,
             callback = ".observeIncoming(Lnet/minecraft/network/protocol/Packet;)Z",
             callbackArg = 0, returnValue = "")

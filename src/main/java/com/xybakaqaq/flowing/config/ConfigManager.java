@@ -29,6 +29,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 
 import net.minecraft.client.Minecraft;
 import org.lwjgl.glfw.GLFW;
@@ -433,7 +434,7 @@ public final class ConfigManager {
         JsonObject modules = objectValue(root.get("modules"));
         if (modules != null) {
             for (Module module : ModuleManager.getInstance().getModules()) {
-                JsonObject moduleObject = objectValue(modules.get(module.getName()));
+                JsonObject moduleObject = moduleValues(modules, module);
                 if (moduleObject == null) continue;
                 try {
                     applyModule(module, moduleObject, strict);
@@ -702,7 +703,29 @@ public final class ConfigManager {
         if (value == null && module.getName().equals("KillAura") && setting.getName().equals("Range")) {
             return settings.get("AimRange");
         }
+        // Surroundings remains the normal layer-by-layer behavior. Only the old
+        // Entrance/WallRange options enabled reaching through an obstruction.
+        if (value == null && module.getName().equals("Fucker") && setting.getName().equals("ThroughWalls")
+                && (settings.has("Surroundings") || settings.has("Entrance") || settings.has("WallRange"))) {
+            JsonElement entrance = settings.get("Entrance");
+            boolean enabled = entrance != null && entrance.isJsonPrimitive()
+                    && entrance.getAsJsonPrimitive().isBoolean() && entrance.getAsBoolean();
+            JsonElement walls = settings.get("WallRange");
+            if (walls != null && walls.isJsonPrimitive() && walls.getAsJsonPrimitive().isNumber()) {
+                double distance = walls.getAsDouble();
+                enabled |= Double.isFinite(distance) && distance > 0;
+            }
+            return new JsonPrimitive(enabled);
+        }
         return value;
+    }
+
+    private static JsonObject moduleValues(JsonObject modules, Module module) {
+        JsonObject values = objectValue(modules.get(module.getName()));
+        if (values == null && module.getName().equals("AntiFireballs")) {
+            values = objectValue(modules.get("ProjectilePuncher"));
+        }
+        return values;
     }
 
     @SuppressWarnings("unchecked")
@@ -830,7 +853,7 @@ public final class ConfigManager {
         JsonObject modules = objectValue(root.get("modules"));
         if (modules != null) {
             for (Module module : ModuleManager.getInstance().getModules()) {
-                JsonObject values = objectValue(modules.get(module.getName()));
+                JsonObject values = moduleValues(modules, module);
                 if (values == null) continue;
                 if (values.has("enabled")) booleanValue(values.get("enabled"));
                 if (values.has("key")) keyValue(values.get("key"));

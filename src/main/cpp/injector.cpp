@@ -1,9 +1,8 @@
 // flowing-injector.exe: gets the Flowing agent into a running game process.
 //
 // Modes:
-//   flowing-injector.exe                              interactive: lists java processes
-//                                                     with window titles, asks for a
-//                                                     pid and a mode
+//   flowing-injector.exe                              auto-selects one game; multiple
+//                                                     games use Up/Down + Enter
 //   flowing-injector.exe attach [pid|name]            official JVM attach, nothing is
 //                                                     injected into the game (NetEase-safe)
 //   flowing-injector.exe <pid|process-name> <dll> [borrow|manual|loadlib|enqueue]
@@ -17,13 +16,17 @@
 #include <tlhelp32.h>
 
 #include <cerrno>
+#include <algorithm>
+#include <cwchar>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <iterator>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #pragma comment(lib, "user32.lib")
@@ -62,31 +65,38 @@ DWORD findProcessByName(const char* name) {
     return pid;
 }
 
-// The title of the first visible top-level window owned by the process.
-std::string windowTitleForPid(DWORD pid) {
+// Prefer the game window over launcher/helper windows owned by the same process.
+std::wstring windowTitleForPid(DWORD pid, bool& gameWindow) {
     struct Context {
         DWORD pid;
-        std::string title;
-    } context{pid, ""};
+        std::wstring title;
+        bool game = false;
+    } context{pid, L""};
     EnumWindows([](HWND hwnd, LPARAM lParam) -> BOOL {
         auto* ctx = reinterpret_cast<Context*>(lParam);
         DWORD windowPid = 0;
         GetWindowThreadProcessId(hwnd, &windowPid);
         if (windowPid == ctx->pid && IsWindowVisible(hwnd)) {
-            char title[256];
-            if (GetWindowTextA(hwnd, title, sizeof(title)) > 0) {
-                ctx->title = title;
-                return FALSE; // stop
-            }
+            wchar_t title[512]{};
+            wchar_t windowClass[64]{};
+            GetWindowTextW(hwnd, title, static_cast<int>(std::size(title)));
+            GetClassNameW(hwnd, windowClass, static_cast<int>(std::size(windowClass)));
+            bool game = std::wcscmp(windowClass, L"GLFW30") == 0
+                    || std::wcscmp(windowClass, L"LWJGL") == 0
+                    || std::wstring(title).find(L"Minecraft") != std::wstring::npos;
+            if (game || ctx->title.empty()) ctx->title = title;
+            if (game) { ctx->game = true; return FALSE; }
         }
         return TRUE;
     }, reinterpret_cast<LPARAM>(&context));
+    gameWindow = context.game;
     return context.title;
 }
 
 struct JavaProcess {
     DWORD pid;
-    std::string title;
+    std::wstring title;
+    bool gameWindow;
 };
 
 std::vector<JavaProcess> listJavaProcesses() {
@@ -100,7 +110,9 @@ std::vector<JavaProcess> listJavaProcesses() {
     if (Process32First(snapshot, &entry)) {
         do {
             if (_stricmp(entry.szExeFile, "javaw.exe") == 0 || _stricmp(entry.szExeFile, "java.exe") == 0) {
-                result.push_back({entry.th32ProcessID, windowTitleForPid(entry.th32ProcessID)});
+                bool gameWindow = false;
+                std::wstring title = windowTitleForPid(entry.th32ProcessID, gameWindow);
+                result.push_back({entry.th32ProcessID, std::move(title), gameWindow});
             }
         } while (Process32Next(snapshot, &entry));
     }
@@ -207,43 +219,10 @@ int attachJava(DWORD pid) {
     return 0;
 }
 
-// Finds the Minecraft window by title ("Minecraft* 1.21.8" in dev,
-// "Minecraft 1.21.8" in production) and returns its process id.
-DWORD findMinecraftByWindow() {
-    struct Search {
-        DWORD pid = 0;
-    } search;
-    EnumWindows([](HWND hwnd, LPARAM lParam) -> BOOL {
-        if (!IsWindowVisible(hwnd)) {
-            return TRUE;
-        }
-        char title[256];
-        if (GetWindowTextA(hwnd, title, sizeof(title)) > 0 && std::strncmp(title, "Minecraft", 9) == 0) {
-            auto* search = reinterpret_cast<Search*>(lParam);
-            GetWindowThreadProcessId(hwnd, &search->pid);
-            return search->pid == 0 ? TRUE : FALSE; // stop once found
-        }
-        return TRUE;
-    }, reinterpret_cast<LPARAM>(&search));
-    return search.pid;
-}
-
-// Fallback: returns the pid if exactly one java process is running.
-DWORD findSingleJavaProcess() {
-    std::vector<JavaProcess> processes = listJavaProcesses();
-    if (processes.size() > 1) {
-        std::fprintf(stderr, "Multiple java processes running; pass the pid explicitly\n");
-        return 0;
-    }
-    return processes.size() == 1 ? processes[0].pid : 0;
-}
+DWORD pickPidInteractively();
 
 DWORD findMinecraftProcess() {
-    DWORD pid = findMinecraftByWindow();
-    if (pid != 0) {
-        return pid;
-    }
-    return findSingleJavaProcess();
+    return pickPidInteractively();
 }
 
 int manualMap(HANDLE process, DWORD pid, const std::string& dllPath, const std::string& mode);
@@ -993,24 +972,155 @@ int manualMap(HANDLE process, DWORD pid, const std::string& dllPath, const std::
     return 0;
 }
 
-// Lists all java processes with window titles and asks for a pid.
+// One game is automatic. Multiple candidates require an explicit keyboard selection.
 DWORD pickPidInteractively() {
     std::vector<JavaProcess> processes = listJavaProcesses();
     if (processes.empty()) {
         std::fprintf(stderr, "No javaw.exe / java.exe process found\n");
         return 0;
     }
-    std::printf("\n");
-    for (const JavaProcess& process : processes) {
-        std::printf("  %-8lu %s\n", process.pid, process.title.empty() ? "(no title)" : process.title.c_str());
+    bool hasGame = std::any_of(processes.begin(), processes.end(), [](const auto& p) { return p.gameWindow; });
+    bool hasWindow = std::any_of(processes.begin(), processes.end(), [](const auto& p) { return !p.title.empty(); });
+    processes.erase(std::remove_if(processes.begin(), processes.end(), [&](const auto& p) {
+        return hasGame ? !p.gameWindow : hasWindow && p.title.empty();
+    }), processes.end());
+    std::sort(processes.begin(), processes.end(), [](const auto& a, const auto& b) { return a.pid < b.pid; });
+    if (processes.size() == 1) {
+        std::printf("Auto-selected pid %lu\n", processes.front().pid);
+        return processes.front().pid;
     }
-    std::printf("\npid> ");
-    std::string input;
-    if (!std::getline(std::cin, input) || !isDigits(input.c_str())) {
-        std::fprintf(stderr, "Invalid pid: %s\n", input.c_str());
+
+    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD inputMode = 0;
+    CONSOLE_SCREEN_BUFFER_INFO screen{};
+    if (!GetConsoleMode(input, &inputMode) || !GetConsoleScreenBufferInfo(output, &screen)) {
+        std::fprintf(stderr, "Multiple game processes found; use an interactive console or pass a pid:\n");
+        for (const auto& process : processes) std::fprintf(stderr, "  %lu\n", process.pid);
         return 0;
     }
-    return std::strtoul(input.c_str(), nullptr, 10);
+    std::printf("\nSelect process: Up/Down, Enter to confirm, Esc to cancel\n");
+    SHORT visibleRows = static_cast<SHORT>((std::min)(processes.size(), static_cast<size_t>(
+            (std::max)(1, (std::min)(10, screen.srWindow.Bottom - screen.srWindow.Top - 3)))));
+    for (SHORT i = 0; i < visibleRows; ++i) std::printf("\n");
+    std::fflush(stdout);
+    GetConsoleScreenBufferInfo(output, &screen);
+    COORD origin{0, static_cast<SHORT>((std::max)(0, screen.dwCursorPosition.Y - visibleRows))};
+    WORD attributes = screen.wAttributes;
+    size_t selected = 0;
+    auto finish = [&]() {
+        SetConsoleTextAttribute(output, attributes);
+        SetConsoleCursorPosition(output, {0, static_cast<SHORT>(origin.Y + visibleRows)});
+    };
+    auto draw = [&]() {
+        size_t first = selected >= static_cast<size_t>(visibleRows) ? selected - visibleRows + 1 : 0;
+        for (SHORT row = 0; row < visibleRows; ++row) {
+            COORD position{0, static_cast<SHORT>(origin.Y + row)};
+            DWORD written = 0;
+            FillConsoleOutputCharacterW(output, L' ', screen.dwSize.X, position, &written);
+            FillConsoleOutputAttribute(output, attributes, screen.dwSize.X, position, &written);
+            SetConsoleCursorPosition(output, position);
+            size_t index = first + row;
+            const auto& process = processes[index];
+            std::wstring title = process.title.empty() ? L"(no visible window)" : process.title;
+            // Reserve two cells per title character so wide Chinese titles cannot wrap the menu.
+            size_t limit = static_cast<size_t>((std::max)(0, (screen.dwSize.X - 20) / 2));
+            if (title.size() > limit) {
+                title.resize(limit);
+                if (!title.empty() && title.back() >= 0xD800 && title.back() <= 0xDBFF) title.pop_back();
+            }
+            std::wstring line = (index == selected ? L" > " : L"   ") + std::to_wstring(process.pid) + L"  " + title;
+            if (index == selected) SetConsoleTextAttribute(output,
+                    BACKGROUND_BLUE | FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE | FOREGROUND_INTENSITY);
+            WriteConsoleW(output, line.c_str(), static_cast<DWORD>(line.size()), &written, nullptr);
+            SetConsoleTextAttribute(output, attributes);
+        }
+    };
+    draw();
+    for (;;) {
+        INPUT_RECORD event{};
+        DWORD read = 0;
+        if (!ReadConsoleInputW(input, &event, 1, &read) || read == 0) { finish(); return 0; }
+        if (event.EventType != KEY_EVENT || !event.Event.KeyEvent.bKeyDown) continue;
+        switch (event.Event.KeyEvent.wVirtualKeyCode) {
+        case VK_UP: selected = selected == 0 ? processes.size() - 1 : selected - 1; break;
+        case VK_DOWN: selected = (selected + 1) % processes.size(); break;
+        case VK_HOME: selected = 0; break;
+        case VK_END: selected = processes.size() - 1; break;
+        case VK_RETURN:
+            finish();
+            std::printf("Selected pid %lu\n", processes[selected].pid);
+            return processes[selected].pid;
+        case VK_ESCAPE:
+            finish();
+            std::printf("Selection cancelled.\n");
+            return 0;
+        default: continue;
+        }
+        draw();
+    }
+}
+
+// The initial idle prompt expires after five seconds. Typing opts into manual selection.
+std::string pickMode() {
+    std::printf("mode [borrow/manual/loadlib/attach] (default borrow in 5s; type to choose)> ");
+    std::fflush(stdout);
+    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD inputMode = 0;
+    if (!GetConsoleMode(input, &inputMode)) {
+        std::printf("borrow\n");
+        return "borrow";
+    }
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    bool editing = false;
+    std::string mode;
+    for (;;) {
+        DWORD remaining = editing ? INFINITE : remainingWait(deadline);
+        if (!editing && remaining == 0) {
+            std::printf("borrow\n");
+            return "borrow";
+        }
+        DWORD wait = WaitForSingleObject(input, remaining);
+        if (wait == WAIT_TIMEOUT) {
+            std::printf("borrow\n");
+            return "borrow";
+        }
+        INPUT_RECORD event{};
+        DWORD read = 0;
+        if (wait != WAIT_OBJECT_0 || !ReadConsoleInputW(input, &event, 1, &read) || read == 0) {
+            std::fprintf(stderr, "\nCould not read mode selection\n");
+            return "";
+        }
+        if (event.EventType != KEY_EVENT || !event.Event.KeyEvent.bKeyDown) continue;
+        const auto& key = event.Event.KeyEvent;
+        if (key.wVirtualKeyCode == VK_ESCAPE) {
+            std::printf("\nMode selection cancelled.\n");
+            return "";
+        }
+        if (key.wVirtualKeyCode == VK_RETURN) {
+            std::printf("\n");
+            if (mode.empty()) return "borrow";
+            if (_stricmp(mode.c_str(), "borrow") == 0 || _stricmp(mode.c_str(), "manual") == 0
+                    || _stricmp(mode.c_str(), "loadlib") == 0 || _stricmp(mode.c_str(), "attach") == 0) return mode;
+            std::printf("Unknown mode. Choose borrow/manual/loadlib/attach> ");
+            std::fflush(stdout);
+            mode.clear();
+            editing = true;
+            continue;
+        }
+        if (key.wVirtualKeyCode == VK_BACK) {
+            editing = true;
+            if (!mode.empty()) { mode.pop_back(); std::printf("\b \b"); }
+        } else if (key.uChar.UnicodeChar >= L' ' && key.uChar.UnicodeChar <= L'~') {
+            editing = true;
+            for (WORD repeat = 0; repeat < key.wRepeatCount && mode.size() < 16; ++repeat) {
+                char character = static_cast<char>(key.uChar.UnicodeChar);
+                mode.push_back(character);
+                std::putchar(character);
+            }
+        }
+        std::fflush(stdout);
+    }
 }
 
 int interactive() {
@@ -1018,9 +1128,8 @@ int interactive() {
     if (pid == 0) {
         return 1;
     }
-    std::printf("mode [borrow/manual/loadlib/attach] (borrow)> ");
-    std::string mode;
-    std::getline(std::cin, mode);
+    std::string mode = pickMode();
+    if (mode.empty()) return 1;
     if (_stricmp(mode.c_str(), "attach") == 0) {
         return attachJava(pid);
     }

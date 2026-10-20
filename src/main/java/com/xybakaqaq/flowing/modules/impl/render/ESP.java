@@ -8,20 +8,23 @@ import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ColorSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
+import com.xybakaqaq.flowing.modules.settings.NumberSetting;
 import com.xybakaqaq.flowing.modules.settings.Setting;
 import com.xybakaqaq.flowing.utils.combat.TargetUtils;
+import com.xybakaqaq.flowing.utils.EaseCation.PlayerAdapter;
 
-import net.minecraft.ChatFormatting;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.scores.PlayerTeam;
 
-/** Screen-space boxes or vanilla glowing entity outlines, using the same target selection. */
+/** Screen-space boxes, LiquidBounce legacy markers or glowing outlines, sharing target selection. */
 public class ESP extends Module {
     private static final double MAX_DISTANCE_SQUARED = 64.0 * 64.0;
-    private final ModeSetting mode = addSetting(new ModeSetting("Mode", "2D", "2D", "Glow"));
+    private final ModeSetting mode = addSetting(new ModeSetting("Mode", "2D", "2D", "Glow", "lb2d"));
+    private final NumberSetting lb2dScale = addSetting(new NumberSetting("Scale", 0.1, 0.02, 0.3, 0.01));
+    private final NumberSetting lb2dYOffset = addSetting(new NumberSetting("YOffset", 0, -1, 1, 0.05));
+    private final NumberSetting lb2dBackgroundAlpha = addSetting(new NumberSetting("BackgroundAlpha", 150, 0, 255, 1));
     private final BooleanSetting teamColor = addSetting(new BooleanSetting("TeamColor", true));
     private final ColorSetting playerColor = addSetting(new ColorSetting("PlayerColor", 0xFFFF4040));
     private final ColorSetting hostileColor = addSetting(new ColorSetting("HostileColor", 0xFFFFA030));
@@ -36,7 +39,10 @@ public class ESP extends Module {
     private final BooleanSetting animals = addSetting(new BooleanSetting("Animals", true));
 
     public ESP() {
-        super("ESP", "Highlight entities with 2D boxes or glowing outlines", Category.RENDER);
+        super("ESP", "Highlight entities with 2D boxes, lb2d markers or glowing outlines", Category.RENDER);
+        for (Setting<?> setting : new Setting<?>[]{lb2dScale, lb2dYOffset, lb2dBackgroundAlpha}) {
+            setting.inGroup("lb2d").visibleWhen(this::isLb2d);
+        }
         for (Setting<?> setting : new Setting<?>[]{teamColor, playerColor, hostileColor, animalColor}) {
             setting.inGroup("Colors");
         }
@@ -68,7 +74,23 @@ public class ESP extends Module {
         return mode.is("2D");
     }
 
-    /** Preserve the existing ESP filters and distance limit in both modes. */
+    public boolean isLb2d() {
+        return mode.is("lb2d");
+    }
+
+    public float lb2dScale() {
+        return lb2dScale.getValue().floatValue();
+    }
+
+    public double lb2dYOffset() {
+        return lb2dYOffset.getValue();
+    }
+
+    public int lb2dBackgroundAlpha() {
+        return lb2dBackgroundAlpha.getValue().intValue();
+    }
+
+    /** Preserve the existing ESP filters and distance limit in every mode. */
     public boolean shouldRender(Entity entity) {
         if (mc.player == null || mc.level == null || !TargetUtils.isValid(entity)
                 || entity.level() != mc.level || entity.distanceToSqr(mc.player) > MAX_DISTANCE_SQUARED) return false;
@@ -78,14 +100,12 @@ public class ESP extends Module {
         return true;
     }
 
-    /** Both render modes share custom colors, with player team colors taking precedence. */
+    /** All render modes share custom colors, with player team colors taking precedence. */
     public static int entityColor(Entity entity) {
         ESP esp = ModuleManager.getInstance().getModule(ESP.class);
         if (entity instanceof Player player) {
             if (esp != null && esp.teamColor.isEnabled()) {
-                PlayerTeam team = player.getTeam();
-                ChatFormatting formatting = team == null ? null : team.getColor();
-                Integer rgb = formatting == null ? null : formatting.getColor();
+                Integer rgb = PlayerAdapter.teamColor(player);
                 if (rgb != null) return 0xFF000000 | (rgb & 0xFFFFFF);
             }
             return esp == null ? 0xFFFF4040 : esp.playerColor.getColor();

@@ -121,7 +121,7 @@ public final class Nickname extends Module {
     @Override
     public void onTick() {
         skins.tick();
-        String playerName = mc.player == null ? "" : mc.player.getGameProfile().getName();
+        String playerName = mc.player == null ? "" : mc.player.getName().getString();
         String identity = mc.getUser().getName() + '\0' + playerName + '\0' + nickname();
         if (!Objects.equals(lastIdentity, identity)) {
             lastIdentity = identity;
@@ -250,7 +250,7 @@ public final class Nickname extends Module {
             if (!module.isEnabled()) return null;
             Minecraft mc = Minecraft.getInstance();
             String account = mc.getUser().getName();
-            String player = mc.player == null ? account : mc.player.getGameProfile().getName();
+            String player = mc.player == null ? account : mc.player.getName().getString();
             if (player == null || player.isEmpty()) player = account;
             String nickname = module.nickname();
             Identity identity = lastIdentity;

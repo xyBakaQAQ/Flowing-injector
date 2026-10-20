@@ -67,6 +67,7 @@ public class Scaffold extends Module {
     private int previousSlot = -1;
     private int selectedSlot = -1;
     private boolean forcingSneak;
+    private boolean preparingPlacement;
     private final ScaffoldRotationState rotationState = new ScaffoldRotationState();
     private final ScaffoldMovementPlanner planner = new ScaffoldMovementPlanner();
 
@@ -107,6 +108,7 @@ public class Scaffold extends Module {
     }
 
     private void resetSession() {
+        preparingPlacement = false;
         SilentHotbar.reset(this);
         session = null;
         sessionLevel = null;
@@ -119,6 +121,7 @@ public class Scaffold extends Module {
 
     @Override
     public void onTick() {
+        preparingPlacement = false;
         if (mc.player != session || mc.level != sessionLevel) {
             releaseSneak();
             resetSession();
@@ -157,6 +160,8 @@ public class Scaffold extends Module {
             Placement rescue = findPlacement(rescueY, mc.player.position(), true);
             if (rescue != null) placement = rescue;
         }
+        preparingPlacement = placement != null;
+        if (placement == null && Fucker.controlsBreaking()) rotationState.clear();
         if (placement != null) {
             if (rotations.isEnabled()) {
                 rotationState.refresh(placement.rotation, mc.player.tickCount, ticksUntilReset.getValue().intValue());
@@ -343,6 +348,13 @@ public class Scaffold extends Module {
     public static boolean isActive() {
         Scaffold module = ModuleManager.getInstance().getModule(Scaffold.class);
         return module != null && module.isEnabled();
+    }
+
+    /** A standing, enabled Scaffold should not reserve the breaking tool or rotation. */
+    public static boolean isPlacing() {
+        Scaffold module = ModuleManager.getInstance().getModule(Scaffold.class);
+        return module != null && module.isEnabled() && module.preparingPlacement
+                && mc.player != null && module.session == mc.player && module.sessionLevel == mc.level;
     }
 
     /** Called with raw keyboard input and the real view yaw, before rotation correction. */

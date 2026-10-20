@@ -8,25 +8,33 @@ import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
 import com.xybakaqaq.flowing.modules.impl.movement.Speed;
 import com.xybakaqaq.flowing.modules.impl.movement.Sprint;
 import com.xybakaqaq.flowing.modules.impl.combat.Velocity;
+import com.xybakaqaq.flowing.modules.impl.combat.KeepSprint;
 import com.xybakaqaq.flowing.modules.impl.combat.Criticals;
 import com.xybakaqaq.flowing.modules.impl.combat.FakeLag;
 import com.xybakaqaq.flowing.modules.impl.combat.SuperKnockback;
 import com.xybakaqaq.flowing.modules.impl.player.InventoryHelper;
+import com.xybakaqaq.flowing.modules.impl.player.Fucker;
 import com.xybakaqaq.flowing.modules.impl.player.Scaffold;
 import com.xybakaqaq.flowing.modules.impl.render.ClickGUI;
 import com.xybakaqaq.flowing.modules.impl.render.FreeLook;
 import com.xybakaqaq.flowing.utils.combat.CombatTarget;
+import com.xybakaqaq.flowing.utils.EaseCation.PlayerAdapter;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Camera;
 import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket;
+import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.phys.Vec2;
+import net.minecraft.world.phys.Vec3;
 
 /** Client callbacks for schema-preserving hot patches; vanilla only sees JDK Function. */
 public final class RuntimeRotationHooks {
@@ -39,6 +47,38 @@ public final class RuntimeRotationHooks {
     private RuntimeRotationHooks() {}
 
     public static void install() {
+        bind("ec", "playerName", value -> {
+            Object[] arguments = (Object[]) value;
+            return PlayerAdapter.resolveName((Player) arguments[0], (String) arguments[1]);
+        });
+        bind("ec", "playerDisplayName", value -> {
+            Object[] arguments = (Object[]) value;
+            return PlayerAdapter.resolveDisplayName((Player) arguments[0], (MutableComponent) arguments[1]);
+        });
+        bind("ec", "health", value -> {
+            Object[] arguments = (Object[]) value;
+            return PlayerAdapter.resolveHealth((LivingEntity) arguments[0], ((Number) arguments[1]).floatValue());
+        });
+        bind("ec", "maxHealth", value -> {
+            Object[] arguments = (Object[]) value;
+            return PlayerAdapter.resolveMaxHealth((LivingEntity) arguments[0], ((Number) arguments[1]).doubleValue());
+        });
+        bind("keepsprint", "beforeAttack", value -> {
+            KeepSprint.beforeAttack((Player) ((Object[]) value)[0]);
+            return false;
+        });
+        bind("keepsprint", "attackSprinting", value -> {
+            Object[] arguments = (Object[]) value;
+            return KeepSprint.attackSprinting((Player) arguments[0], (Boolean) arguments[1]);
+        });
+        bind("keepsprint", "attackMotion", value -> {
+            Object[] arguments = (Object[]) value;
+            return KeepSprint.attackMotion((Player) arguments[0], (Vec3) arguments[1]);
+        });
+        bind("keepsprint", "afterAttack", value -> {
+            KeepSprint.afterAttack((Player) ((Object[]) value)[0]);
+            return false;
+        });
         FreeLook freeLook = ModuleManager.getInstance().getModule(FreeLook.class);
         bind("freelook", "turn", value -> {
             Object[] arguments = (Object[]) value;
@@ -62,6 +102,25 @@ public final class RuntimeRotationHooks {
             return freeLook.usesCamera((Camera) arguments[0]) ? freeLook.getCameraPitch() : arguments[1];
         });
         bind("clickgui", "makeJump", value -> clearGuiInput((ClientInput) ((Object[]) value)[0]));
+        bind("fucker", "continueAttack", value -> Fucker.handleBreaking());
+        bind("fucker", "afterGameModeTick", value -> {
+            Minecraft mc = Minecraft.getInstance();
+            // Container screens skip continueAttack; the held slot is synchronized here too.
+            if (((Object[]) value)[0] == mc.gameMode
+                    && mc.screen instanceof net.minecraft.client.gui.screens.inventory.AbstractContainerScreen<?>) {
+                Fucker.handleBreaking();
+            }
+            return false;
+        });
+        bind("fucker", "positionBefore", value -> {
+            Object[] arguments = (Object[]) value;
+            Minecraft mc = Minecraft.getInstance();
+            // Packet handlers first enter on Netty, then re-enter on the game thread.
+            if (mc.isSameThread() && arguments[0] == mc.getConnection()) {
+                Fucker.observePositionBefore((ClientboundPlayerPositionPacket) arguments[1]);
+            }
+            return false;
+        });
         bind("clickgui", "afterInputEvent", value -> {
             Object[] arguments = (Object[]) value;
             if (arguments[1] == Minecraft.getInstance().player) clearGuiInput((ClientInput) arguments[2]);

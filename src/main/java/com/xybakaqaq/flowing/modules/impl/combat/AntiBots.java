@@ -9,6 +9,7 @@ import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
+import com.xybakaqaq.flowing.utils.EaseCation.PlayerAdapter;
 
 /**
  * Filters out fake player entities (bots) so combat modules ignore them.
@@ -29,7 +30,7 @@ public class AntiBots extends Module {
     /** @return whether the entity is a bot and should be ignored by combat modules. */
     public static boolean isBot(Entity entity) {
         // Only players can be bots; mobs are always real targets
-        if (!(entity instanceof Player)) {
+        if (!(entity instanceof Player player)) {
             return false;
         }
         Minecraft mc = Minecraft.getInstance();
@@ -45,7 +46,7 @@ public class AntiBots extends Module {
                 return false;
             }
             PlayerInfo info = mc.getConnection().getPlayerInfo(entity.getUUID());
-            return info == null; // not in the tab list -> bot
+            return PlayerAdapter.isBot(player, info == null);
         }
         return false;
     }

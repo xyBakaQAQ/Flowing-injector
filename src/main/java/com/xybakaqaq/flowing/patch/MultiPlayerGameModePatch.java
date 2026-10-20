@@ -17,6 +17,10 @@ public class MultiPlayerGameModePatch {
             callback = "prop-value:flowing.callback.hotbar.carriedSlot", returnValue = "")
     public static void carriedSlotHook() {}
 
+    @Inject(method = "tick", desc = "()V", at = Inject.At.RETURN,
+            callback = "prop-observe:flowing.callback.fucker.afterGameModeTick", returnValue = "")
+    public static void afterTickHook() {}
+
     @Inject(method = "continueDestroyBlock",
             desc = "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)Z",
             callback = "prop-observe:flowing.callback.hotbar.mine", returnValue = "")

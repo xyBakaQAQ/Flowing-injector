@@ -1,5 +1,9 @@
 package com.xybakaqaq.flowing.render.hud;
 
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
+import java.util.Locale;
+
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -26,6 +30,7 @@ public final class TargetHUD {
     private static final int HEAD = 30;
     private static final int CONTENT_X = 46;
     private static final int BAR_W = W - CONTENT_X - 8;
+    private static final DecimalFormat HP_FORMAT = new DecimalFormat("0.##", DecimalFormatSymbols.getInstance(Locale.ROOT));
 
     private static final Draggable drag = new Draggable("TargetHUD", 10, 10);
 
@@ -96,9 +101,9 @@ public final class TargetHUD {
         float health = target.getHealth();
         float maximum = Math.max(1f, target.getMaxHealth());
         cachedFraction = Math.clamp(health / maximum, 0f, 1f);
-        cachedHpText = (int) Math.ceil(health) + " / " + (int) Math.ceil(maximum);
+        cachedHpText = HP_FORMAT.format(health) + " / " + HP_FORMAT.format(maximum);
         float absorption = target.getAbsorptionAmount();
-        if (absorption > 0.01f) cachedHpText += " +" + (int) Math.ceil(absorption);
+        if (absorption > 0.01f) cachedHpText += " +" + HP_FORMAT.format(absorption);
         cachedSkin = target instanceof AbstractClientPlayer player ? player.getSkin().texture() : null;
     }
 

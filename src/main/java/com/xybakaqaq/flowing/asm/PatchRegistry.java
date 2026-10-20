@@ -30,6 +30,8 @@ public final class PatchRegistry {
             resident("InventoryPatch"),
             resident("ItemInHandRendererPatch"),
             resident("LocalPlayerPatch"),
+            resident("PlayerPatch"),
+            resident("LivingEntityPatch"),
             resident("KeyboardInputPatch"),
             resident("ClientInputPatch"),
             resident("ClientHooksPatch"),
