@@ -65,6 +65,7 @@ import com.xybakaqaq.flowing.modules.impl.render.HUD;
 import com.xybakaqaq.flowing.modules.impl.render.HideArmor;
 import com.xybakaqaq.flowing.utils.render.RenderUtils;
 import com.xybakaqaq.flowing.utils.render.ChamsRenderer;
+import com.xybakaqaq.flowing.utils.render.Lb2dEspRenderer;
 import com.xybakaqaq.flowing.utils.inventory.SilentHotbar;
 import com.xybakaqaq.flowing.utils.combat.CombatTarget;
 import com.xybakaqaq.flowing.utils.rotations.RotationManager;
@@ -76,6 +77,7 @@ public class ClientEvents {
     public void onRenderFrame(RenderFrameEvent.Pre event) {
         UiFont.beginFrame();
         ChamsRenderer.beginFrame();
+        Lb2dEspRenderer.beginFrame();
     }
 
     @SubscribeEvent
@@ -270,6 +272,7 @@ public class ClientEvents {
     public void onRenderLevel(RenderLevelStageEvent.AfterLevel event) {
         Minecraft mc = Minecraft.getInstance();
         ChamsRenderer.render(event);
+        Lb2dEspRenderer.render(event);
 
         // Per-frame aim assist (smooth, frame-rate independent)
         Module aim = ModuleManager.getInstance().getModule(AimAssist.class);
