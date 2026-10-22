@@ -5,6 +5,7 @@ import java.util.Deque;
 import java.util.function.Function;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
+import com.xybakaqaq.flowing.modules.impl.movement.SafeWalk;
 import com.xybakaqaq.flowing.modules.impl.movement.Speed;
 import com.xybakaqaq.flowing.modules.impl.movement.Sprint;
 import com.xybakaqaq.flowing.modules.impl.combat.Velocity;
@@ -13,6 +14,7 @@ import com.xybakaqaq.flowing.modules.impl.combat.Criticals;
 import com.xybakaqaq.flowing.modules.impl.combat.FakeLag;
 import com.xybakaqaq.flowing.modules.impl.combat.SuperKnockback;
 import com.xybakaqaq.flowing.modules.impl.player.InventoryHelper;
+import com.xybakaqaq.flowing.modules.impl.player.NoRotateSet;
 import com.xybakaqaq.flowing.modules.impl.player.Fucker;
 import com.xybakaqaq.flowing.modules.impl.player.Scaffold;
 import com.xybakaqaq.flowing.modules.impl.render.ClickGUI;
@@ -26,6 +28,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.network.protocol.game.ClientboundPlayerRotationPacket;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.util.Mth;
@@ -47,6 +50,18 @@ public final class RuntimeRotationHooks {
     private RuntimeRotationHooks() {}
 
     public static void install() {
+        bind("sprint", "forwardImpulse", value -> {
+            Object[] arguments = (Object[]) value;
+            return Sprint.forwardImpulse((ClientInput) arguments[0], ((Number) arguments[1]).floatValue());
+        });
+        bind("sprint", "jumpYaw", value -> {
+            Object[] arguments = (Object[]) value;
+            return Sprint.jumpYaw((LivingEntity) arguments[0], ((Number) arguments[1]).floatValue());
+        });
+        bind("safewalk", "ground", value -> {
+            Object[] arguments = (Object[]) value;
+            return (Boolean) arguments[1] || SafeWalk.protects((Player) arguments[0]);
+        });
         bind("ec", "playerName", value -> {
             Object[] arguments = (Object[]) value;
             return PlayerAdapter.resolveName((Player) arguments[0], (String) arguments[1]);
@@ -112,14 +127,29 @@ public final class RuntimeRotationHooks {
             }
             return false;
         });
-        bind("fucker", "positionBefore", value -> {
+        bind("rotation", "positionBefore", value -> {
             Object[] arguments = (Object[]) value;
             Minecraft mc = Minecraft.getInstance();
             // Packet handlers first enter on Netty, then re-enter on the game thread.
             if (mc.isSameThread() && arguments[0] == mc.getConnection()) {
                 Fucker.observePositionBefore((ClientboundPlayerPositionPacket) arguments[1]);
+                NoRotateSet.beforeCorrection((Packet<?>) arguments[1]);
             }
             return false;
+        });
+        bind("rotation", "beforeCorrection", value -> {
+            Object[] arguments = (Object[]) value;
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.isSameThread() && arguments[0] == mc.getConnection()) NoRotateSet.beforeCorrection((Packet<?>) arguments[1]);
+            return false;
+        });
+        bind("rotation", "sentYaw", value -> {
+            Object[] arguments = (Object[]) value;
+            return NoRotateSet.synchronizeSentAngle((LocalPlayer) arguments[0], ((Number) arguments[1]).floatValue(), true);
+        });
+        bind("rotation", "sentPitch", value -> {
+            Object[] arguments = (Object[]) value;
+            return NoRotateSet.synchronizeSentAngle((LocalPlayer) arguments[0], ((Number) arguments[1]).floatValue(), false);
         });
         bind("clickgui", "afterInputEvent", value -> {
             Object[] arguments = (Object[]) value;
@@ -148,12 +178,16 @@ public final class RuntimeRotationHooks {
             return false;
         });
         bind("net.minecraft.client.multiplayer.ClientPacketListener", "observeIncoming", value -> {
+            if (value instanceof ClientboundPlayerPositionPacket || value instanceof ClientboundPlayerRotationPacket) {
+                NoRotateSet.afterCorrection((Packet<?>) value);
+            }
             Velocity.afterIncoming((Packet<?>) value);
             FakeLag.onIncoming((Packet<?>) value);
             return false;
         });
         bind("net.minecraft.client.multiplayer.ClientPacketListener", "beforeWorldChange", value -> {
             FakeLag.beforeWorldChange();
+            NoRotateSet.beforeWorldChange();
             return false;
         });
         bind("net.minecraft.client.multiplayer.MultiPlayerGameMode", "observeAttack", value -> {
@@ -170,15 +204,15 @@ public final class RuntimeRotationHooks {
             Object[] arguments = (Object[]) value;
             return SuperKnockback.synchronizeSprintCache((LocalPlayer) arguments[0], (Boolean) arguments[1]);
         });
-        System.getProperties().put("flowing.callback.superknockback.canStart", (Function<Object, Object>) value -> {
+        System.getProperties().put("flowing.callback.sprint.canStart", (Function<Object, Object>) value -> {
             Object[] arguments = (Object[]) value;
             return (Boolean) arguments[1] && (arguments[0] != Minecraft.getInstance().player
-                    || !SuperKnockback.shouldPreventSprint());
+                    || !Sprint.shouldPreventSprint());
         });
-        System.getProperties().put("flowing.callback.superknockback.shouldStop", (Function<Object, Object>) value -> {
+        System.getProperties().put("flowing.callback.sprint.shouldStop", (Function<Object, Object>) value -> {
             Object[] arguments = (Object[]) value;
             return (Boolean) arguments[1] || arguments[0] == Minecraft.getInstance().player
-                    && SuperKnockback.shouldPreventSprint();
+                    && Sprint.shouldPreventSprint();
         });
         System.getProperties().put("flowing.callback.inventory.contents", (Function<Object, Object>) value -> {
             Object[] arguments = (Object[]) value;

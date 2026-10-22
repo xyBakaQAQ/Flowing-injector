@@ -8,6 +8,7 @@ import net.minecraft.world.phys.Vec3;
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
+import com.xybakaqaq.flowing.modules.impl.movement.Sprint;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
 
 /** Controls only the horizontal slowdown applied by Player.attack. */
@@ -64,7 +65,7 @@ public final class KeepSprint extends Module {
     /** Keep the original sprint-knockback eligibility after a hit consumes it in this tick. */
     public static boolean attackSprinting(Player player, boolean original) {
         KeepSprint module = active(player);
-        return module == null ? original : original && module.attackSprinting && !SuperKnockback.shouldPreventSprint();
+        return module == null ? original : original && module.attackSprinting && !Sprint.shouldPreventSprint();
     }
 
     public static Vec3 attackMotion(Player player, Vec3 original) {
@@ -87,7 +88,7 @@ public final class KeepSprint extends Module {
     public static void afterAttack(Player player) {
         KeepSprint module = active(player);
         if (module == null) return;
-        if (module.restoreSprint && !SuperKnockback.shouldPreventSprint()) player.setSprinting(true);
+        if (module.restoreSprint && !Sprint.shouldPreventSprint()) player.setSprinting(true);
         module.restoreSprint = false;
     }
 }

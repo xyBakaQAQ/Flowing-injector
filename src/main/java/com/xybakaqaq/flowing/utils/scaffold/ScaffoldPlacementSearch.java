@@ -14,26 +14,15 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
-/** Prepare predicted placement aiming and prioritize live, click-ready rescue targets. */
+/** LB's ordered offsets, placement-context validation and eye-facing block-face selection. */
 public final class ScaffoldPlacementSearch {
     private ScaffoldPlacementSearch() {}
 
-    public record Plan(BlockPos target, BlockHitResult hit, Rotation rotation) {}
+    public record Plan(BlockPos target, BlockHitResult hit, Rotation rotation, double minPlacementY) {}
 
-    /** Only geometry and replaceability are needed while preparing a placement. */
     public interface Blocks {
         boolean isSolid(BlockPos pos);
-        boolean isReplaceable(BlockPos pos);
         VoxelShape outline(BlockPos pos);
-    }
-
-    public static Plan find(BlockGetter world, Vec3 predicted, Vec3 eyes, int blockY,
-                            ScaffoldMovementPlanner.Line line, Rotation reference, String mode,
-                            CollisionContext collision, double reach,
-                            Predicate<BlockPos> allowedTarget,
-                            BiPredicate<BlockPos, BlockHitResult> allowedClick) {
-        return find(blocks(world, collision), predicted, eyes, blockY, line, reference, mode, reach,
-                allowedTarget, allowedClick);
     }
 
     private static Blocks blocks(BlockGetter world, CollisionContext collision) {
@@ -41,84 +30,99 @@ public final class ScaffoldPlacementSearch {
             public boolean isSolid(BlockPos pos) {
                 return world.getBlockState(pos).isFaceSturdy(world, pos, Direction.UP, SupportType.CENTER);
             }
-            public boolean isReplaceable(BlockPos pos) { return world.getBlockState(pos).canBeReplaced(); }
             public VoxelShape outline(BlockPos pos) { return world.getBlockState(pos).getShape(world, pos, collision); }
         };
     }
 
-    public static Plan find(Blocks world, Vec3 predicted, Vec3 eyes, int blockY,
-                            ScaffoldMovementPlanner.Line line, Rotation reference, String mode, double reach,
-                            Predicate<BlockPos> allowedTarget,
-                            BiPredicate<BlockPos, BlockHitResult> allowedClick) {
-        BlockPos base = BlockPos.containing(predicted.x, blockY, predicted.z);
-        if (world.isSolid(base)) return null;
-        return findTargets(world, eyes, line, reference, mode, reach,
-                ScaffoldGeometry.routeTargets(predicted, blockY, line), allowedTarget, allowedClick,
-                plan -> true);
+    public static Plan find(BlockGetter world, Vec3 predicted, Vec3 eyes, int blockY,
+                            ScaffoldMovementPlanner.Line line, Rotation reference, String mode,
+                            CollisionContext collision, double reach, int scanRange,
+                            Predicate<BlockPos> allowedTarget, BiPredicate<BlockPos, BlockHitResult> allowedClick) {
+        Blocks blocks = blocks(world, collision);
+        if (blocks.isSolid(BlockPos.containing(predicted.x, blockY, predicted.z))) return null;
+        return findTargets(blocks, eyes, line, reference, mode, reach,
+                ScaffoldGeometry.routeTargets(predicted, blockY, line, scanRange), false,
+                allowedTarget, allowedClick, plan -> true);
     }
 
-    /** Prefer a click-ready rescue target; otherwise prepare aiming for vanilla's next movement. */
+    public static Plan findExpand(BlockGetter world, Vec3 predicted, Vec3 eyes, int blockY, float yaw, int length,
+                                  Rotation reference, CollisionContext collision, double reach,
+                                  Predicate<BlockPos> allowedTarget, BiPredicate<BlockPos, BlockHitResult> allowedClick) {
+        Plan plan = findTargets(blocks(world, collision), eyes, null, reference, "Center", reach,
+                ScaffoldGeometry.expandTargets(predicted, blockY, yaw, length), true, allowedTarget, allowedClick, candidate -> true);
+        // Expand aims at the block to be placed, rather than its occluded supporting face.
+        return plan == null ? null : new Plan(plan.target, plan.hit, new Rotation(eyes, Vec3.atCenterOf(plan.target)), plan.minPlacementY);
+    }
+
     public static Plan findRescue(BlockGetter world, Vec3 position, Vec3 velocity, Vec3 eyes, int blockY,
-                                  double halfWidth, Rotation reference, String mode,
-                                  CollisionContext collision, double reach,
-                                  Predicate<BlockPos> allowedTarget,
-                                  BiPredicate<BlockPos, BlockHitResult> allowedClick,
-                                  Predicate<Plan> canReach) {
-        // A solid center does not prove that the moving player's next foot position is supported.
+                                  double halfWidth, Rotation reference, String mode, CollisionContext collision,
+                                  double reach, int scanRange, Predicate<BlockPos> allowedTarget,
+                                  BiPredicate<BlockPos, BlockHitResult> allowedClick, Predicate<Plan> canReach) {
         Blocks blocks = blocks(world, collision);
-        List<BlockPos> targets = ScaffoldGeometry.rescueTargets(position, velocity, blockY, halfWidth);
-        Plan ready = findTargets(blocks, eyes, null, reference, mode, reach, targets,
+        List<BlockPos> targets = ScaffoldGeometry.rescueTargets(position, velocity, blockY, halfWidth, Math.max(2, scanRange));
+        Plan ready = findTargets(blocks, eyes, null, reference, mode, reach, targets, false,
                 allowedTarget, allowedClick, canReach);
-        return ready != null ? ready : findTargets(blocks, eyes, null, reference, mode, reach, targets,
+        return ready != null ? ready : findTargets(blocks, eyes, null, reference, mode, reach, targets, false,
                 allowedTarget, allowedClick, plan -> true);
     }
 
     private static Plan findTargets(Blocks world, Vec3 eyes, ScaffoldMovementPlanner.Line line,
-                                    Rotation reference, String mode, double reach, List<BlockPos> targets,
-                                    Predicate<BlockPos> allowedTarget,
-                                    BiPredicate<BlockPos, BlockHitResult> allowedClick,
+                                    Rotation reference, String mode, double reach, List<BlockPos> targets, boolean allowFacingAway,
+                                    Predicate<BlockPos> allowedTarget, BiPredicate<BlockPos, BlockHitResult> allowedClick,
                                     Predicate<Plan> canReach) {
         Vec3 look = Vec3.directionFromRotation(reference.pitch(), reference.yaw());
         for (BlockPos target : targets) {
             if (!allowedTarget.test(target)) continue;
             Plan best = null;
-            double bestFaceAngle = Double.POSITIVE_INFINITY;
-            for (Direction offset : Direction.values()) {
-                BlockPos support = target.relative(offset);
-                if (world.isReplaceable(support)) continue;
-                var shape = world.outline(support);
-                Direction face = offset.getOpposite();
-                Plan facePlan = null;
-                double leastAngle = Double.POSITIVE_INFINITY;
-                for (AABB box : shape.toAabbs()) {
-                    List<Vec3> points = mode.equals("Center")
-                            ? List.of(ScaffoldGeometry.facePoint(support, box, face))
-                            : ScaffoldGeometry.facePoints(support, box, face, eyes, look,
-                                    mode.equals("Stabilized") ? line : null);
-                    for (Vec3 point : points) {
-                        Vec3 toEye = eyes.subtract(point);
-                        double facing = toEye.x * face.getStepX() + toEye.y * face.getStepY() + toEye.z * face.getStepZ();
-                        if (facing < 0 || toEye.lengthSqr() > reach * reach) continue;
-                        Rotation rotation = new Rotation(eyes, point);
-                        double angle = reference.distanceTo(rotation);
-                        if (angle >= leastAngle) continue;
-                        // This is a planned hit, not a claim that the live eye can click it yet.
-                        BlockHitResult hit = new BlockHitResult(point, face, support, false);
-                        if (!allowedClick.test(target, hit)) continue;
-                        Plan candidate = new Plan(target, hit, rotation);
-                        // Check each point before discarding alternatives on the same face.
-                        if (!canReach.test(candidate)) continue;
-                        facePlan = candidate;
-                        leastAngle = angle;
+            double bestFacing = Double.NEGATIVE_INFINITY;
+            double bestAngle = Double.POSITIVE_INFINITY;
+            for (Direction face : Direction.values()) {
+                for (BlockPos support : List.of(target.relative(face.getOpposite()), target)) {
+                    VoxelShape shape = world.outline(support);
+                    Plan facePlan = null;
+                    double leastAngle = Double.POSITIVE_INFINITY;
+                    double outermost = Double.NEGATIVE_INFINITY;
+                    for (AABB box : shape.toAabbs()) {
+                        List<Vec3> points = mode.equals("Center")
+                                ? List.of(ScaffoldGeometry.facePoint(support, box, face, !allowFacingAway))
+                                : ScaffoldGeometry.facePoints(support, box, face, eyes, look,
+                                        mode.equals("Stabilized") ? line : null);
+                        Plan boxPlan = null;
+                        double boxAngle = Double.POSITIVE_INFINITY;
+                        for (Vec3 point : points) {
+                            Vec3 toEye = eyes.subtract(point);
+                            double facing = toEye.x * face.getStepX() + toEye.y * face.getStepY() + toEye.z * face.getStepZ();
+                            if ((!allowFacingAway && facing < -1.0E-7) || toEye.lengthSqr() > reach * reach) continue;
+                            Rotation rotation = new Rotation(eyes, point);
+                            double angle = reference.distanceTo(rotation);
+                            if (angle >= boxAngle) continue;
+                            BlockHitResult hit = new BlockHitResult(point, face, support, false);
+                            if (!allowedClick.test(target, hit)) continue;
+                            Plan candidate = new Plan(target, hit, rotation, support.getY() + box.minY);
+                            if (!canReach.test(candidate)) continue;
+                            boxPlan = candidate;
+                            boxAngle = angle;
+                        }
+                        if (boxPlan == null) continue;
+                        Vec3 offset = boxPlan.hit.getLocation().subtract(Vec3.atCenterOf(support));
+                        double extent = Math.pow(offset.x * face.getStepX() + offset.y * face.getStepY()
+                                + offset.z * face.getStepZ(), 2);
+                        if (extent > outermost || extent == outermost && (facePlan == null
+                                || boxPlan.hit.getLocation().y > facePlan.hit.getLocation().y)) {
+                            facePlan = boxPlan;
+                            leastAngle = boxAngle;
+                            outermost = extent;
+                        }
                     }
-                }
-                if (facePlan == null) continue;
-                Vec3 faceCenter = Vec3.atCenterOf(support)
-                        .add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
-                double faceAngle = reference.distanceTo(new Rotation(eyes, faceCenter));
-                if (faceAngle < bestFaceAngle) {
-                    best = facePlan;
-                    bestFaceAngle = faceAngle;
+                    if (facePlan == null) continue;
+                    Vec3 toEye = eyes.subtract(facePlan.hit.getLocation());
+                    double facing = (toEye.x * face.getStepX() + toEye.y * face.getStepY()
+                            + toEye.z * face.getStepZ()) / Math.max(1.0E-9, toEye.length());
+                    if (facing > bestFacing || facing == bestFacing && leastAngle < bestAngle) {
+                        best = facePlan;
+                        bestFacing = facing;
+                        bestAngle = leastAngle;
+                    }
                 }
             }
             if (best != null) return best;

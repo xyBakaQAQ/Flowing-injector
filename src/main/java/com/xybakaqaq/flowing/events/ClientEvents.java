@@ -11,6 +11,7 @@ import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.fog.environment.BlindnessFogEnvironment;
 import net.minecraft.util.Mth;
+import net.minecraft.util.TriState;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.world.inventory.Slot;
@@ -30,6 +31,7 @@ import net.neoforged.neoforge.client.event.RenderGuiLayerEvent;
 import net.neoforged.neoforge.client.event.RenderHandEvent;
 import net.neoforged.neoforge.client.event.RenderHighlightEvent;
 import net.neoforged.neoforge.client.event.RenderPlayerEvent;
+import net.neoforged.neoforge.client.event.RenderNameTagEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
 import net.neoforged.neoforge.client.event.ViewportEvent;
@@ -42,6 +44,7 @@ import com.xybakaqaq.flowing.render.hud.Chat;
 import com.xybakaqaq.flowing.render.hud.Keystrokes;
 import com.xybakaqaq.flowing.render.hud.KeyList;
 import com.xybakaqaq.flowing.render.hud.ArmorHUD;
+import com.xybakaqaq.flowing.render.hud.Hotbar;
 import com.xybakaqaq.flowing.render.hud.Scoreboard;
 import com.xybakaqaq.flowing.render.hud.PotionHUD;
 import com.xybakaqaq.flowing.render.hud.Notification;
@@ -64,9 +67,11 @@ import com.xybakaqaq.flowing.modules.impl.render.FreeLook;
 import com.xybakaqaq.flowing.modules.impl.render.Crosshair;
 import com.xybakaqaq.flowing.modules.impl.render.HUD;
 import com.xybakaqaq.flowing.modules.impl.render.HideArmor;
+import com.xybakaqaq.flowing.modules.impl.render.NameTags;
 import com.xybakaqaq.flowing.utils.render.RenderUtils;
+import com.xybakaqaq.flowing.utils.render.NameTagsRenderer;
+import com.xybakaqaq.flowing.modules.impl.player.BlockIn;
 import com.xybakaqaq.flowing.utils.render.ChamsRenderer;
-import com.xybakaqaq.flowing.utils.render.Lb2dEspRenderer;
 import com.xybakaqaq.flowing.utils.inventory.SilentHotbar;
 import com.xybakaqaq.flowing.utils.combat.CombatTarget;
 import com.xybakaqaq.flowing.utils.rotations.RotationManager;
@@ -78,7 +83,9 @@ public class ClientEvents {
     public void onRenderFrame(RenderFrameEvent.Pre event) {
         UiFont.beginFrame();
         ChamsRenderer.beginFrame();
-        Lb2dEspRenderer.beginFrame();
+        RenderUtils.beginFrame();
+        NameTagsRenderer.beginFrame();
+        Hotbar.beginFrame();
     }
 
     @SubscribeEvent
@@ -110,8 +117,14 @@ public class ClientEvents {
     }
 
     @SubscribeEvent
+    public void onNameTag(RenderNameTagEvent.CanRender event) {
+        if (NameTags.replaces(event.getEntity())) event.setCanRender(TriState.FALSE);
+    }
+
+    @SubscribeEvent
     public void onClientTick(ClientTickEvent.Post event) {
         ModuleManager.getInstance().onTick();
+        Hotbar.tick();
         InvMove.flushPausedActions();
         RotationManager.tick(); // advance + emit silent rotations after module ticks
         Draggable.onTick();
@@ -231,6 +244,7 @@ public class ClientEvents {
             Keystrokes.render(graphics);
             Crosshair.render(graphics);
             RenderUtils.renderEsp(graphics);
+            NameTagsRenderer.render(graphics);
             Draggable.renderGuides(graphics);
         } finally {
             Draggable.endFrame();
@@ -240,6 +254,7 @@ public class ClientEvents {
     // Custom HUD components control their vanilla layers through the same switches.
     @SubscribeEvent
     public void onRenderGuiLayer(RenderGuiLayerEvent.Pre event) {
+        Hotbar.renderLayer(event);
         Module module = ModuleManager.getInstance().getModule(Crosshair.class);
         if (module != null && module.isEnabled() && VanillaGuiLayers.CROSSHAIR.equals(event.getName())
                 && !Minecraft.getInstance().gui.shouldRenderDebugCrosshair()) {
@@ -267,6 +282,7 @@ public class ClientEvents {
     public void onFrameGraphSetup(FrameGraphSetupEvent event) {
         // Capture the actual world projection before the renderer switches to hand/GUI projection.
         RenderUtils.captureEsp(event);
+        NameTagsRenderer.capture(event);
     }
 
     @SubscribeEvent
@@ -274,7 +290,8 @@ public class ClientEvents {
         Minecraft mc = Minecraft.getInstance();
         ChamsRenderer.render(event);
         Fucker.render(event);
-        Lb2dEspRenderer.render(event);
+        BlockIn.render(event);
+        RenderUtils.renderEsp(event);
 
         // Per-frame aim assist (smooth, frame-rate independent)
         Module aim = ModuleManager.getInstance().getModule(AimAssist.class);

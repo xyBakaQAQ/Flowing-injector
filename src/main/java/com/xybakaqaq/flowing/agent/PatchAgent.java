@@ -10,7 +10,7 @@ import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.Enumeration;
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Set;
 
 import com.xybakaqaq.flowing.utils.system.FileLogger;
@@ -24,9 +24,21 @@ public final class PatchAgent {
     private PatchAgent() {
     }
 
-    public static void agentmain(String args, Instrumentation instrumentation) {
-        prepareInstrumentation(instrumentation);
-        startClient(args, instrumentation);
+    public static synchronized void agentmain(String args, Instrumentation instrumentation) {
+        // Reattaching to an active client must not erase its current session's diagnostics.
+        if (System.getProperty("flowing.agent.loaded") != null) return;
+        FileLogger.INSTANCE.startSession();
+        System.clearProperty("flowing.agent.error");
+        try {
+            prepareInstrumentation(instrumentation);
+            startClient(args, instrumentation);
+        } catch (RuntimeException | LinkageError failure) {
+            System.setProperty("flowing.agent.phase", "failed");
+            System.setProperty("flowing.agent.error", failure.toString());
+            FileLogger.INSTANCE.error("Flowing attach failed", failure);
+            // The JVM prints uncaught agentmain failures to the game's stderr.
+            // Native and official attach helpers read our explicit readiness state instead.
+        }
     }
 
     private static synchronized void prepareInstrumentation(Instrumentation instrumentation) {
@@ -50,8 +62,8 @@ public final class PatchAgent {
         URLClassLoader loader = null;
         ClassFileTransformer candidate = null;
         try {
+            FileLogger.INSTANCE.info("Attaching to JVM {}, Java {}", ProcessHandle.current().pid(), System.getProperty("java.version"));
             ClassLoader gameLoader = findGameClassLoader(instrumentation);
-            if (gameLoader == null) throw new IllegalStateException("Minecraft client class loader was not found");
             File jar = new File(PatchAgent.class.getProtectionDomain().getCodeSource().getLocation().toURI());
             if (!jar.isFile()) throw new IllegalStateException("Attach requires the packaged flowing-agent.jar: " + jar);
             // Keep lazy class reads stable when a later build replaces the original jar.
@@ -97,34 +109,55 @@ public final class PatchAgent {
                     cause.addSuppressed(deleteFailure);
                 }
             }
-            FileLogger.INSTANCE.error("Flowing attach failed", cause);
             throw new IllegalStateException("Flowing attach failed: " + cause.getMessage(), cause);
         }
     }
 
     private static ClassLoader findGameClassLoader(Instrumentation instrumentation) {
-        for (Class<?> type : instrumentation.getAllLoadedClasses()) {
-            if (type.getName().equals("net.minecraft.client.Minecraft") && canSeeGame(type.getClassLoader())) {
-                return type.getClassLoader();
+        Class<?>[] loaded = instrumentation.getAllLoadedClasses();
+        Set<ClassLoader> candidates = new LinkedHashSet<>();
+        for (Class<?> type : loaded) {
+            if (type.getName().equals("net.minecraft.client.Minecraft")) candidates.add(type.getClassLoader());
+        }
+        // Some launchers do not retain the game loader as a thread's context loader.
+        for (Class<?> type : loaded) {
+            String name = type.getName();
+            if (name.startsWith("net.minecraft.") || name.startsWith("net.neoforged.")) {
+                candidates.add(type.getClassLoader());
             }
         }
-        Set<ClassLoader> checked = new HashSet<>();
         for (Thread thread : Thread.getAllStackTraces().keySet()) {
-            ClassLoader loader = thread.getContextClassLoader();
-            if (loader != null && checked.add(loader) && canSeeGame(loader)) return loader;
+            candidates.add(thread.getContextClassLoader());
         }
-        return null;
-    }
 
-    private static boolean canSeeGame(ClassLoader loader) {
-        if (loader == null) return false;
-        try {
-            Class.forName("net.minecraft.client.Minecraft", false, loader);
-            Class.forName("net.neoforged.neoforge.common.NeoForge", false, loader);
-            return true;
-        } catch (ClassNotFoundException | LinkageError ignored) {
-            return false;
+        Throwable minecraftFailure = null;
+        Throwable neoForgeFailure = null;
+        for (ClassLoader loader : candidates) {
+            if (loader == null) continue;
+            try {
+                Class.forName("net.minecraft.client.Minecraft", false, loader);
+            } catch (ClassNotFoundException | LinkageError failure) {
+                if (failure instanceof LinkageError) minecraftFailure = failure;
+                continue;
+            }
+            try {
+                Class.forName("net.neoforged.neoforge.common.NeoForge", false, loader);
+                FileLogger.INSTANCE.info("Using game class loader {} ({})", loader.getName(), loader.getClass().getName());
+                return loader;
+            } catch (ClassNotFoundException | LinkageError failure) {
+                // Keep the actual resolution failure instead of reporting the JVM as a launcher.
+                if (neoForgeFailure == null) neoForgeFailure = failure;
+            }
         }
+        long pid = ProcessHandle.current().pid();
+        if (neoForgeFailure != null) {
+            throw new IllegalStateException("Minecraft was found in JVM " + pid
+                    + ", but its class loaders cannot resolve NeoForge. Flowing requires Minecraft 1.21.8 with NeoForge.",
+                    neoForgeFailure);
+        }
+        throw new IllegalStateException("Minecraft client class loader was not found in JVM " + pid
+                + ". Select the game JVM instead of HMCL or another launcher, and wait until the game has started.",
+                minecraftFailure);
     }
 
     /** Client classes come from the attached jar; Minecraft/NeoForge remain owned by the game. */

@@ -45,24 +45,27 @@ bool isDigits(const char* s) {
     return true;
 }
 
-DWORD findProcessByName(const char* name) {
-    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snapshot == INVALID_HANDLE_VALUE) {
-        return 0;
+// Executable names are not reliable: launchers and renamed game runtimes can both host a JVM.
+bool hasJvm(DWORD pid) {
+    HANDLE snapshot = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+        if (snapshot != INVALID_HANDLE_VALUE || GetLastError() != ERROR_BAD_LENGTH) break;
     }
-    PROCESSENTRY32 entry{};
+    if (snapshot == INVALID_HANDLE_VALUE) return false;
+    MODULEENTRY32W entry{};
     entry.dwSize = sizeof(entry);
-    DWORD pid = 0;
-    if (Process32First(snapshot, &entry)) {
+    bool found = false;
+    if (Module32FirstW(snapshot, &entry)) {
         do {
-            if (_stricmp(entry.szExeFile, name) == 0) {
-                pid = entry.th32ProcessID;
+            if (_wcsicmp(entry.szModule, L"jvm.dll") == 0) {
+                found = true;
                 break;
             }
-        } while (Process32Next(snapshot, &entry));
+        } while (Module32NextW(snapshot, &entry));
     }
     CloseHandle(snapshot);
-    return pid;
+    return found;
 }
 
 // Prefer the game window over launcher/helper windows owned by the same process.
@@ -82,8 +85,7 @@ std::wstring windowTitleForPid(DWORD pid, bool& gameWindow) {
             GetWindowTextW(hwnd, title, static_cast<int>(std::size(title)));
             GetClassNameW(hwnd, windowClass, static_cast<int>(std::size(windowClass)));
             bool game = std::wcscmp(windowClass, L"GLFW30") == 0
-                    || std::wcscmp(windowClass, L"LWJGL") == 0
-                    || std::wstring(title).find(L"Minecraft") != std::wstring::npos;
+                    || std::wcscmp(windowClass, L"LWJGL") == 0;
             if (game || ctx->title.empty()) ctx->title = title;
             if (game) { ctx->game = true; return FALSE; }
         }
@@ -93,28 +95,38 @@ std::wstring windowTitleForPid(DWORD pid, bool& gameWindow) {
     return context.title;
 }
 
-struct JavaProcess {
+struct JvmProcess {
     DWORD pid;
+    std::wstring executable;
     std::wstring title;
     bool gameWindow;
 };
 
-std::vector<JavaProcess> listJavaProcesses() {
-    std::vector<JavaProcess> result;
+std::vector<JvmProcess> listJvmProcesses(const char* processName) {
+    std::vector<JvmProcess> result;
+    std::wstring filter;
+    if (processName != nullptr) {
+        int length = MultiByteToWideChar(CP_ACP, 0, processName, -1, nullptr, 0);
+        if (length <= 0) return result;
+        filter.resize(length);
+        MultiByteToWideChar(CP_ACP, 0, processName, -1, filter.data(), length);
+        filter.pop_back();
+    }
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE) {
         return result;
     }
-    PROCESSENTRY32 entry{};
+    PROCESSENTRY32W entry{};
     entry.dwSize = sizeof(entry);
-    if (Process32First(snapshot, &entry)) {
+    if (Process32FirstW(snapshot, &entry)) {
         do {
-            if (_stricmp(entry.szExeFile, "javaw.exe") == 0 || _stricmp(entry.szExeFile, "java.exe") == 0) {
+            if ((filter.empty() || _wcsicmp(entry.szExeFile, filter.c_str()) == 0)
+                    && entry.th32ProcessID != GetCurrentProcessId() && hasJvm(entry.th32ProcessID)) {
                 bool gameWindow = false;
                 std::wstring title = windowTitleForPid(entry.th32ProcessID, gameWindow);
-                result.push_back({entry.th32ProcessID, std::move(title), gameWindow});
+                result.push_back({entry.th32ProcessID, entry.szExeFile, std::move(title), gameWindow});
             }
-        } while (Process32Next(snapshot, &entry));
+        } while (Process32NextW(snapshot, &entry));
     }
     CloseHandle(snapshot);
     return result;
@@ -219,7 +231,7 @@ int attachJava(DWORD pid) {
     return 0;
 }
 
-DWORD pickPidInteractively();
+DWORD pickPidInteractively(const char* processName = nullptr);
 
 DWORD findMinecraftProcess() {
     return pickPidInteractively();
@@ -972,22 +984,25 @@ int manualMap(HANDLE process, DWORD pid, const std::string& dllPath, const std::
     return 0;
 }
 
-// One game is automatic. Multiple candidates require an explicit keyboard selection.
-DWORD pickPidInteractively() {
-    std::vector<JavaProcess> processes = listJavaProcesses();
+// Only a JVM with a game window can be selected automatically; unknown JVMs need confirmation.
+DWORD pickPidInteractively(const char* processName) {
+    std::vector<JvmProcess> processes = listJvmProcesses(processName);
     if (processes.empty()) {
-        std::fprintf(stderr, "No javaw.exe / java.exe process found\n");
+        std::fprintf(stderr, "No accessible process with jvm.dll loaded was found%s%s\n",
+                     processName != nullptr ? ": " : "", processName != nullptr ? processName : "");
         return 0;
     }
     bool hasGame = std::any_of(processes.begin(), processes.end(), [](const auto& p) { return p.gameWindow; });
-    bool hasWindow = std::any_of(processes.begin(), processes.end(), [](const auto& p) { return !p.title.empty(); });
     processes.erase(std::remove_if(processes.begin(), processes.end(), [&](const auto& p) {
-        return hasGame ? !p.gameWindow : hasWindow && p.title.empty();
+        return hasGame && !p.gameWindow;
     }), processes.end());
     std::sort(processes.begin(), processes.end(), [](const auto& a, const auto& b) { return a.pid < b.pid; });
-    if (processes.size() == 1) {
-        std::printf("Auto-selected pid %lu\n", processes.front().pid);
+    if (hasGame && processes.size() == 1) {
+        std::printf("Auto-selected game JVM: pid %lu\n", processes.front().pid);
         return processes.front().pid;
+    }
+    if (!hasGame) {
+        std::printf("No GLFW/LWJGL game window found. Select the game's JVM below; launchers also host JVMs.\n");
     }
 
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
@@ -995,11 +1010,11 @@ DWORD pickPidInteractively() {
     DWORD inputMode = 0;
     CONSOLE_SCREEN_BUFFER_INFO screen{};
     if (!GetConsoleMode(input, &inputMode) || !GetConsoleScreenBufferInfo(output, &screen)) {
-        std::fprintf(stderr, "Multiple game processes found; use an interactive console or pass a pid:\n");
+        std::fprintf(stderr, "JVM selection requires an interactive console, or pass a pid:\n");
         for (const auto& process : processes) std::fprintf(stderr, "  %lu\n", process.pid);
         return 0;
     }
-    std::printf("\nSelect process: Up/Down, Enter to confirm, Esc to cancel\n");
+    std::printf("\nSelect JVM: Up/Down, Enter to confirm, Esc to cancel\n");
     SHORT visibleRows = static_cast<SHORT>((std::min)(processes.size(), static_cast<size_t>(
             (std::max)(1, (std::min)(10, screen.srWindow.Bottom - screen.srWindow.Top - 3)))));
     for (SHORT i = 0; i < visibleRows; ++i) std::printf("\n");
@@ -1022,7 +1037,8 @@ DWORD pickPidInteractively() {
             SetConsoleCursorPosition(output, position);
             size_t index = first + row;
             const auto& process = processes[index];
-            std::wstring title = process.title.empty() ? L"(no visible window)" : process.title;
+            std::wstring title = process.executable + L"  "
+                    + (process.title.empty() ? L"(no visible window)" : process.title);
             // Reserve two cells per title character so wide Chinese titles cannot wrap the menu.
             size_t limit = static_cast<size_t>((std::max)(0, (screen.dwSize.X - 20) / 2));
             if (title.size() > limit) {
@@ -1163,7 +1179,7 @@ int main(int argc, char** argv) {
     if (argc >= 2 && _stricmp(argv[1], "attach") == 0) {
         DWORD pid = 0;
         if (argc >= 3) {
-            pid = isDigits(argv[2]) ? std::strtoul(argv[2], nullptr, 10) : findProcessByName(argv[2]);
+            pid = isDigits(argv[2]) ? std::strtoul(argv[2], nullptr, 10) : pickPidInteractively(argv[2]);
             if (pid == 0) {
                 std::fprintf(stderr, "Process not found: %s\n", argv[2]);
                 return 1;
@@ -1189,7 +1205,7 @@ int main(int argc, char** argv) {
 
     DWORD pid;
     if (target != nullptr) {
-        pid = isDigits(target) ? std::strtoul(target, nullptr, 10) : findProcessByName(target);
+        pid = isDigits(target) ? std::strtoul(target, nullptr, 10) : pickPidInteractively(target);
         if (pid == 0) {
             std::fprintf(stderr, "Process not found: %s\n", target);
             return 1;

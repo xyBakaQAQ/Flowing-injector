@@ -1,6 +1,7 @@
 package com.xybakaqaq.flowing.utils.rotations;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.entity.Entity;
 
 /**
  * Stores the target and prepared silent rotation used by RuntimeRotationHooks.
@@ -17,6 +18,10 @@ public final class RotationManager {
     private static MovementFix activeMovementFix = MovementFix.OFF;
     private static boolean linearTarget;
     private static boolean advancedForPlacement;
+    private static RotationSmoothing targetSmoothing;
+    private static RotationSmoothing activeSmoothing;
+    private static String activeMode;
+    private static Entity targetEntity;
 
     private static Rotation sentRotation;    // prepared angle used by movement and aiming
     private static Rotation prevSentRotation;
@@ -46,6 +51,8 @@ public final class RotationManager {
         priority = modulePriority;
         targetMovementFix = movementFix;
         linearTarget = false;
+        targetSmoothing = null;
+        targetEntity = null;
     }
 
     public static void setLinearTarget(Rotation rotation, float horizontalSpeed, float verticalSpeed,
@@ -53,6 +60,15 @@ public final class RotationManager {
         if ((target != null || advancedForPlacement) && modulePriority < priority) return;
         setTarget(rotation, horizontalSpeed, verticalSpeed, modulePriority, movementFix);
         linearTarget = true;
+    }
+
+    public static void setTarget(Rotation rotation, float horizontalSpeed, float verticalSpeed,
+                                 int modulePriority, MovementFix movementFix, RotationSmoothing smoothing,
+                                 Entity entity) {
+        if ((target != null || advancedForPlacement) && modulePriority < priority) return;
+        setTarget(rotation, horizontalSpeed, verticalSpeed, modulePriority, movementFix);
+        targetSmoothing = smoothing;
+        targetEntity = entity;
     }
 
     /** Convenience overload with default priority 0 and instant speed. */
@@ -78,6 +94,15 @@ public final class RotationManager {
     /** Last intercepted rotation delivered to the connection, for placement ray checks. */
     public static Rotation getLastSentRotation() {
         return lastSent;
+    }
+
+    /** Start a low-priority correction reset only when no module owns this tick's rotation. */
+    public static boolean startFromServerCorrection(Rotation rotation) {
+        if (target != null || advancedForPlacement) return false;
+        sentRotation = prevSentRotation = rotation;
+        activeSmoothing = null;
+        activeMode = null;
+        return true;
     }
 
     /** Advances the silent rotation read by RuntimeRotationHooks. Called after module ticks. */
@@ -126,10 +151,18 @@ public final class RotationManager {
         if (sentRotation == null) {
             sentRotation = Rotation.player(); // start from the camera rotation
         }
+        // A different module or smoothing mode starts with zero angular velocity.
+        Rotation previous = activeSmoothing == targetSmoothing && targetSmoothing != null
+                && targetSmoothing.mode().equals(activeMode) && prevSentRotation != null ? prevSentRotation : sentRotation;
         prevSentRotation = sentRotation;
-        sentRotation = linearTarget
+        sentRotation = targetSmoothing != null
+                ? targetSmoothing.process(sentRotation, previous, target, hSpeed, vSpeed,
+                        mc.options.sensitivity().get().floatValue(), targetEntity)
+                : linearTarget
                 ? sentRotation.linearTo(target, hSpeed, vSpeed, mc.options.sensitivity().get().floatValue())
                 : sentRotation.smoothTo(target, hSpeed, vSpeed);
+        activeSmoothing = targetSmoothing;
+        activeMode = targetSmoothing == null ? null : targetSmoothing.mode();
         activeMovementFix = targetMovementFix;
         target = null;
         priority = Integer.MIN_VALUE;
@@ -140,6 +173,9 @@ public final class RotationManager {
         target = null;
         advancedForPlacement = false;
         linearTarget = false;
+        targetSmoothing = activeSmoothing = null;
+        activeMode = null;
+        targetEntity = null;
         sentRotation = null;
         prevSentRotation = null;
         lastSent = null;

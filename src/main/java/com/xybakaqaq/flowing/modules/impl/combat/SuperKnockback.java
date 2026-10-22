@@ -5,6 +5,8 @@ import java.util.concurrent.ThreadLocalRandom;
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
+import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
+import com.xybakaqaq.flowing.modules.impl.player.Scaffold;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
@@ -130,6 +132,7 @@ public final class SuperKnockback extends Module {
         if (aura != null && aura.isScanRangeAttack(target)) return;
         SuperKnockback module = get();
         if (module == null || !module.active() || module.stage != Stage.IDLE
+                || Scaffold.shouldDisableSprint() || InvMove.shouldDisableSprint()
                 || !(target instanceof LivingEntity living) || !TargetUtils.isValid(target)
                 || living.hurtTime > module.hurtTime.getValue().intValue()
                 || !module.shouldOperate(target) || Criticals.wouldDoCriticalHit()
@@ -183,6 +186,10 @@ public final class SuperKnockback extends Module {
     public static Vec2 correctInput(ClientInput input, Vec2 movement) {
         SuperKnockback module = get();
         if (module == null || !module.active() || input != module.owner.input) return movement;
+        if (Scaffold.shouldDisableSprint() || InvMove.shouldDisableSprint()) {
+            module.clearSequence();
+            return movement;
+        }
         module.inputTick++;
         if (module.stage == Stage.SPRINT_STOP && !module.owner.isSprinting()
                 && module.hasSprintState && !module.wasSprinting) {
@@ -218,7 +225,7 @@ public final class SuperKnockback extends Module {
         return stage == Stage.SPRINT_STOP || stage == Stage.SPRINT_WAIT || stage == Stage.MOVEMENT_BLOCK;
     }
 
-    /** Also gates vanilla's sprint start/stop and KillAura's KeepSprint restoration. */
+    /** Included in Sprint's shared start/stop and attack-restoration restrictions. */
     public static boolean shouldPreventSprint() {
         SuperKnockback module = get();
         return module != null && module.active() && module.preventsSprint();

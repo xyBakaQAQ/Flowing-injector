@@ -14,6 +14,19 @@ public final class FileLogger {
 
     private FileLogger() {}
 
+    /** Only the attach entry resets the file; private client logger copies keep appending. */
+    public synchronized void startSession() {
+        try {
+            Path path = logPath();
+            Path parent = path.toAbsolutePath().getParent();
+            if (parent != null) Files.createDirectories(parent);
+            Files.writeString(path, "", StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+        } catch (Exception ignored) {
+            // Logging must never fall back to Minecraft's console, including reset failures.
+        }
+    }
+
     public void info(String message, Object... arguments) {
         write("INFO", message, arguments);
     }
@@ -44,8 +57,7 @@ public final class FileLogger {
             writer.println("[flowing-agent] " + Instant.now() + " [" + level + "] " + formatted);
             if (failure != null) failure.printStackTrace(writer);
             writer.flush();
-            String override = System.getProperty("flowing.log.path");
-            Path path = override == null || override.isBlank() ? ClientFiles.log() : Path.of(override);
+            Path path = logPath();
             Path parent = path.toAbsolutePath().getParent();
             if (parent != null) Files.createDirectories(parent);
             Files.writeString(path, output.toString(), StandardCharsets.UTF_8,
@@ -53,5 +65,10 @@ public final class FileLogger {
         } catch (Exception ignored) {
             // Never fall back to the game's console/logs, even if the file is unwritable.
         }
+    }
+
+    private static Path logPath() {
+        String override = System.getProperty("flowing.log.path");
+        return override == null || override.isBlank() ? ClientFiles.log() : Path.of(override);
     }
 }

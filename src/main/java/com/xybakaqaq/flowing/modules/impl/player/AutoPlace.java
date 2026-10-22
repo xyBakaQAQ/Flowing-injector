@@ -67,7 +67,7 @@ public class AutoPlace extends Module {
 
     @Override
     public void onTick() {
-        if (Scaffold.isActive()) {
+        if (Scaffold.isActive() || BlockIn.isPlacing()) {
             resetPlacementTarget();
             return;
         }

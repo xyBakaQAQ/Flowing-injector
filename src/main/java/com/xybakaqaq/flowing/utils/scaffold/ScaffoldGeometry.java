@@ -12,36 +12,46 @@ import net.minecraft.world.phys.Vec3;
 public final class ScaffoldGeometry {
     private ScaffoldGeometry() {}
 
-    /** LB Normal searches a 3x3 area on the target layer and the layer below it. */
-    public static List<BlockPos> routeTargets(Vec3 predicted, int blockY, ScaffoldMovementPlanner.Line line) {
+    /** LB Expand walks block positions along the view yaw, nearest first, without normal-mode offsets. */
+    public static List<BlockPos> expandTargets(Vec3 predicted, int blockY, float yaw, int length) {
         BlockPos base = BlockPos.containing(predicted.x, blockY, predicted.z);
-        List<BlockPos> targets = new ArrayList<>(18);
+        double radians = Math.toRadians(yaw);
+        List<BlockPos> targets = new ArrayList<>();
+        for (int step = 0; step <= length; step++) {
+            BlockPos target = base.offset((int) (-Math.sin(radians) * step), 0, (int) (Math.cos(radians) * step));
+            if (!targets.contains(target)) targets.add(target);
+        }
+        return targets;
+    }
+
+    /** LB's two-layer offsets, extended by ScanRange and prioritized against the movement line. */
+    public static List<BlockPos> routeTargets(Vec3 predicted, int blockY, ScaffoldMovementPlanner.Line line, int radius) {
+        BlockPos base = BlockPos.containing(predicted.x, blockY, predicted.z);
+        List<BlockPos> targets = new ArrayList<>();
         for (int dy = 0; dy >= -1; dy--) {
-            for (int dx = -1; dx <= 1; dx++) {
-                for (int dz = -1; dz <= 1; dz++) targets.add(base.offset(dx, dy, dz));
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) targets.add(base.offset(dx, dy, dz));
             }
         }
         Vec3 reference = predicted;
         targets.sort(Comparator.<BlockPos>comparingDouble(pos -> {
             Vec3 center = Vec3.atCenterOf(pos);
             if (line == null) return center.distanceToSqr(reference);
-            Vec3 onLayer = new Vec3(center.x, line.anchor().y, center.z);
-            double height = center.y - reference.y;
-            return line.distanceSquared(onLayer) + height * height;
+            return line.distanceSquared(center);
         }).thenComparingDouble(pos -> Vec3.atCenterOf(pos).distanceToSqr(reference))
                 .thenComparingInt(BlockPos::getX).thenComparingInt(BlockPos::getZ));
         return targets;
     }
 
     /** Prefer blocks that can catch the actual foot path, keeping adjacent bridge steps as a fallback. */
-    public static List<BlockPos> rescueTargets(Vec3 position, Vec3 velocity, int blockY, double halfWidth) {
+    public static List<BlockPos> rescueTargets(Vec3 position, Vec3 velocity, int blockY, double halfWidth, int radius) {
         BlockPos base = BlockPos.containing(position.x, blockY, position.z);
         Vec3 next = position.add(velocity.x, 0, velocity.z);
         Vec3 afterNext = position.add(velocity.x * 2, 0, velocity.z * 2);
-        List<BlockPos> targets = new ArrayList<>(50);
+        List<BlockPos> targets = new ArrayList<>();
         for (int dy = 0; dy >= -1; dy--) {
-            for (int dx = -2; dx <= 2; dx++) {
-                for (int dz = -2; dz <= 2; dz++) targets.add(base.offset(dx, dy, dz));
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) targets.add(base.offset(dx, dy, dz));
             }
         }
         targets.sort(Comparator.<BlockPos>comparingInt(pos -> {
@@ -81,16 +91,10 @@ public final class ScaffoldGeometry {
         AABB world = upper.deflate(upper.getXsize() * 0.15, upper.getYsize() * 0.15,
                 upper.getZsize() * 0.15).move(support);
         List<Vec3> points = new ArrayList<>();
-        Vec3 center = facePoint(support, shape, face);
+        Vec3 center = facePoint(support, upper, face);
         if (line != null) world = stabilizeFace(world, face, center, eyes, line);
         center = clampToFace(center, world, face, center);
-        double denominator = face.getStepX() * look.x + face.getStepY() * look.y + face.getStepZ() * look.z;
-        if (Math.abs(denominator) > 1.0E-8) {
-            Vec3 delta = center.subtract(eyes);
-            double distance = (face.getStepX() * delta.x + face.getStepY() * delta.y
-                    + face.getStepZ() * delta.z) / denominator;
-            if (distance > 0) points.add(clampToFace(eyes.add(look.scale(distance)), world, face, center));
-        }
+        points.add(nearestToLine(world, face, center, eyes, look));
         if (line != null) points.add(clampToFace(line.nearest(center), world, face, center));
         points.add(center);
         for (double a : new double[]{0, 0.5, 1}) {
@@ -104,6 +108,44 @@ public final class ScaffoldGeometry {
             }
         }
         return points;
+    }
+
+    /** Closest point between a trimmed face and the current rotation line, including its four edges. */
+    private static Vec3 nearestToLine(AABB bounds, Direction face, Vec3 center, Vec3 origin, Vec3 direction) {
+        Vec3 best = clampToFace(origin, bounds, face, center);
+        double bestDistance = distanceToLineSquared(best, origin, direction);
+        double normal = face.getStepX() * direction.x + face.getStepY() * direction.y + face.getStepZ() * direction.z;
+        if (Math.abs(normal) > 1.0E-10) {
+            Vec3 delta = center.subtract(origin);
+            double t = (delta.x * face.getStepX() + delta.y * face.getStepY() + delta.z * face.getStepZ()) / normal;
+            Vec3 point = clampToFace(origin.add(direction.scale(t)), bounds, face, center);
+            double distance = distanceToLineSquared(point, origin, direction);
+            if (distance < bestDistance) { best = point; bestDistance = distance; }
+        }
+        Vec3[] corners = switch (face.getAxis()) {
+            case X -> new Vec3[]{new Vec3(center.x, bounds.minY, bounds.minZ), new Vec3(center.x, bounds.maxY, bounds.minZ),
+                    new Vec3(center.x, bounds.maxY, bounds.maxZ), new Vec3(center.x, bounds.minY, bounds.maxZ)};
+            case Y -> new Vec3[]{new Vec3(bounds.minX, center.y, bounds.minZ), new Vec3(bounds.maxX, center.y, bounds.minZ),
+                    new Vec3(bounds.maxX, center.y, bounds.maxZ), new Vec3(bounds.minX, center.y, bounds.maxZ)};
+            case Z -> new Vec3[]{new Vec3(bounds.minX, bounds.minY, center.z), new Vec3(bounds.maxX, bounds.minY, center.z),
+                    new Vec3(bounds.maxX, bounds.maxY, center.z), new Vec3(bounds.minX, bounds.maxY, center.z)};
+        };
+        for (int i = 0; i < 4; i++) {
+            Vec3 a = corners[i], edge = corners[(i + 1) % 4].subtract(a), offset = a.subtract(origin);
+            double projected = edge.dot(direction);
+            double denominator = edge.lengthSqr() - projected * projected;
+            double t = denominator < 1.0E-12 ? 0 : Math.clamp(
+                    (projected * offset.dot(direction) - edge.dot(offset)) / denominator, 0, 1);
+            Vec3 point = a.add(edge.scale(t));
+            double distance = distanceToLineSquared(point, origin, direction);
+            if (distance < bestDistance) { best = point; bestDistance = distance; }
+        }
+        return best;
+    }
+
+    private static double distanceToLineSquared(Vec3 point, Vec3 origin, Vec3 direction) {
+        Vec3 offset = point.subtract(origin);
+        return Math.max(0, offset.lengthSqr() - Math.pow(offset.dot(direction), 2));
     }
 
     /** Crop toward the movement line before selecting the nearest rotation, as LB Stabilized does. */
@@ -146,8 +188,15 @@ public final class ScaffoldGeometry {
 
     /** A point slightly inside the clicked collision face, avoiding boundary rounding misses. */
     public static Vec3 facePoint(BlockPos support, AABB shape, Direction face) {
+        return facePoint(support, shape, face, true);
+    }
+
+    public static Vec3 facePoint(BlockPos support, AABB shape, Direction face, boolean upperHalf) {
         Vec3 center = shape.getCenter();
         double x = center.x, y = center.y, z = center.z;
+        if (upperHalf && face.getAxis() != Direction.Axis.Y && shape.maxY >= 0.9) {
+            y = (Math.max(shape.minY, 0.51) + shape.maxY) * 0.5;
+        }
         switch (face) {
             case DOWN -> y = shape.minY + 1.0E-4;
             case UP -> y = shape.maxY - 1.0E-4;

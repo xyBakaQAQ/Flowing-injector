@@ -33,6 +33,8 @@
 namespace {
 constexpr const char* kLogTag = "[flowing-agent] ";
 constexpr const char* kLogFile = "flowing-agent.log";
+SRWLOCK g_logLock = SRWLOCK_INIT;
+bool g_logStarted = false;
 
 // Full path of this dll, passed by the injector through DllMain's reserved
 // argument (manual mapping has no module record, so GetModuleHandleEx fails).
@@ -52,10 +54,14 @@ void log(const char* fmt, ...) {
     std::vsnprintf(buffer, sizeof(buffer), fmt, args);
     va_end(args);
 
-    if (FILE* file = std::fopen(kLogFile, "a")) {
+    AcquireSRWLockExclusive(&g_logLock);
+    // A fresh DLL session replaces old diagnostics; subsequent lines append normally.
+    if (FILE* file = std::fopen(kLogFile, g_logStarted ? "a" : "w")) {
+        g_logStarted = true;
         std::fprintf(file, "%s%s\n", kLogTag, buffer);
         std::fclose(file);
     }
+    ReleaseSRWLockExclusive(&g_logLock);
 }
 
 // Absolute path of flowing-agent.jar sitting next to this dll.
@@ -73,6 +79,45 @@ std::string agentJarPath() {
     }
     size_t slash = fullPath.find_last_of("\\/");
     return fullPath.substr(0, slash + 1) + "flowing-agent.jar";
+}
+
+// Check readiness without making agentmain throw into the game's stdout/stderr.
+bool javaAgentReady(JavaVM* vm) {
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_10) != JNI_OK || env == nullptr) {
+        log("cannot read Java agent readiness: no current JNIEnv");
+        return false;
+    }
+    if (env->ExceptionCheck()) {
+        // An unexpected exception left by the agent must not escape onto a borrowed game thread.
+        env->ExceptionClear();
+        log("Java agent left a pending exception; initialization failed");
+        return false;
+    }
+    if (env->PushLocalFrame(8) != JNI_OK) {
+        env->ExceptionClear();
+        log("cannot allocate local references for Java agent readiness");
+        return false;
+    }
+    bool ready = [&]() {
+        jclass system = env->FindClass("java/lang/System");
+        if (system == nullptr) return false;
+        jmethodID getProperty = env->GetStaticMethodID(system, "getProperty", "(Ljava/lang/String;)Ljava/lang/String;");
+        if (getProperty == nullptr) return false;
+        jstring key = env->NewStringUTF("flowing.agent.loaded");
+        if (key == nullptr) return false;
+        auto value = static_cast<jstring>(env->CallStaticObjectMethod(system, getProperty, key));
+        if (env->ExceptionCheck() || value == nullptr) return false;
+        const char* text = env->GetStringUTFChars(value, nullptr);
+        if (text == nullptr) return false;
+        bool loaded = std::strcmp(text, "true") == 0;
+        env->ReleaseStringUTFChars(value, text);
+        return loaded;
+    }();
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
+    if (!ready) log("Java agent did not become ready; see the Flowing client log for the failure");
+    return ready;
 }
 
 // Loads the JDK's instrument.dll (next to java.dll) and calls its exported
@@ -120,7 +165,7 @@ int loadJavaAgent(JavaVM* vm, const std::string& jarPath) {
     log("step: instrument Agent_OnAttach(%s)", jarPath.c_str());
     jint rc = agentOnAttach(vm, const_cast<char*>(jarPath.c_str()), nullptr);
     log("step: instrument Agent_OnAttach returned %d", static_cast<int>(rc));
-    return rc;
+    return rc == JNI_OK && !javaAgentReady(vm) ? JNI_ERR : rc;
 }
 
 // PatchAgent owns client class loading and waits for the game-thread bootstrap.

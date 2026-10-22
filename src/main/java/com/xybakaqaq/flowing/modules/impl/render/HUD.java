@@ -12,6 +12,8 @@ import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
+import com.xybakaqaq.flowing.modules.settings.ModeSetting;
+import com.xybakaqaq.flowing.render.hud.Hotbar;
 import com.xybakaqaq.flowing.render.hud.Notification;
 
 /**
@@ -26,6 +28,7 @@ public class HUD extends Module {
     private static final int BACKGROUND_COLOR = 0x90000000;
 
     private final BooleanSetting arrayList = addSetting(new BooleanSetting("ArrayList", true));
+    private final ModeSetting hotbar = addSetting(new ModeSetting("Hotbar", "Off", "Off", "Zeroday"));
     private final BooleanSetting notifications = addSetting(new BooleanSetting("Notifications", true));
     private final BooleanSetting targetHud = addSetting(new BooleanSetting("TargetHUD", true));
     private final BooleanSetting keyList = addSetting(new BooleanSetting("KeyList", true));
@@ -123,6 +126,10 @@ public class HUD extends Module {
         return potionHud.isEnabled();
     }
 
+    public boolean showsZerodayHotbar() {
+        return hotbar.is("Zeroday");
+    }
+
     public boolean background() {
         return ClientSettings.getInstance().background();
     }
@@ -134,5 +141,6 @@ public class HUD extends Module {
     @Override
     protected void onDisable() {
         Notification.clear();
+        Hotbar.clear();
     }
 }

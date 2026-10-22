@@ -1,5 +1,6 @@
 package com.xybakaqaq.flowing.events;
 
+import java.util.function.Function;
 import net.neoforged.neoforge.common.NeoForge;
 
 import com.xybakaqaq.flowing.modules.ModuleManager;
@@ -9,9 +10,11 @@ import com.xybakaqaq.flowing.modules.impl.render.FreeLook;
 import com.xybakaqaq.flowing.network.PacketInterceptor;
 import com.xybakaqaq.flowing.utils.inventory.SilentHotbar;
 import com.xybakaqaq.flowing.utils.render.ChamsRenderer;
+import com.xybakaqaq.flowing.utils.render.NameTagsRenderer;
 import com.xybakaqaq.flowing.utils.rotations.RuntimeRotationHooks;
 import com.xybakaqaq.flowing.render.hud.Notification;
 import com.xybakaqaq.flowing.render.hud.Chat;
+import com.xybakaqaq.flowing.render.hud.Hotbar;
 import com.xybakaqaq.flowing.render.ui.UiFont;
 import com.xybakaqaq.flowing.render.ui.GlassPanel;
 
@@ -31,6 +34,10 @@ public final class EventManager {
         if (initialized) return;
         nickname = ModuleManager.getInstance().getModule(Nickname.class);
         RuntimeRotationHooks.install();
+        System.getProperties().put("flowing.callback.hud.statusHeight", (Function<Object, Object>) value -> {
+            Object[] arguments = (Object[]) value;
+            return (Integer) arguments[1] + Hotbar.statusOffset();
+        });
         ESP.installGlowHooks();
         Chat.installHooks();
         nickname.installHooks();
@@ -50,6 +57,8 @@ public final class EventManager {
     }
 
     public static void unregister() {
+        Hotbar.clear();
+        NameTagsRenderer.clear();
         ChamsRenderer.close();
         UiFont.close();
         GlassPanel.close();

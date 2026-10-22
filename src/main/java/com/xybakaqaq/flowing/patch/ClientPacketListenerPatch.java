@@ -45,7 +45,7 @@ public class ClientPacketListenerPatch {
 
     @Inject(method = "handleMovePlayer",
             desc = "(Lnet/minecraft/network/protocol/game/ClientboundPlayerPositionPacket;)V",
-            callback = "prop-observe:flowing.callback.fucker.positionBefore", returnValue = "")
+            callback = "prop-observe:flowing.callback.rotation.positionBefore", returnValue = "")
     public static void beforePositionHook() {}
 
     @Inject(method = "handleMovePlayer",
@@ -54,6 +54,18 @@ public class ClientPacketListenerPatch {
             callback = ".observeIncoming(Lnet/minecraft/network/protocol/Packet;)Z",
             callbackArg = 0, returnValue = "")
     public static void positionHook() {}
+
+    @Inject(method = "handleRotatePlayer",
+            desc = "(Lnet/minecraft/network/protocol/game/ClientboundPlayerRotationPacket;)V",
+            callback = "prop-observe:flowing.callback.rotation.beforeCorrection", returnValue = "")
+    public static void beforeRotationHook() {}
+
+    @Inject(method = "handleRotatePlayer",
+            desc = "(Lnet/minecraft/network/protocol/game/ClientboundPlayerRotationPacket;)V",
+            at = Inject.At.RETURN,
+            callback = ".observeIncoming(Lnet/minecraft/network/protocol/Packet;)Z",
+            callbackArg = 0, returnValue = "")
+    public static void rotationHook() {}
 
     @Inject(method = "handleSetHealth",
             desc = "(Lnet/minecraft/network/protocol/game/ClientboundSetHealthPacket;)V",

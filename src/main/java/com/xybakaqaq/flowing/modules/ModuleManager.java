@@ -21,13 +21,16 @@ import com.xybakaqaq.flowing.modules.impl.combat.Velocity;
 import com.xybakaqaq.flowing.modules.impl.misc.Nickname;
 import com.xybakaqaq.flowing.modules.impl.misc.Debug;
 import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
+import com.xybakaqaq.flowing.modules.impl.movement.SafeWalk;
 import com.xybakaqaq.flowing.modules.impl.movement.Speed;
 import com.xybakaqaq.flowing.modules.impl.movement.Sprint;
 import com.xybakaqaq.flowing.modules.impl.player.AutoPlace;
 import com.xybakaqaq.flowing.modules.impl.player.AutoTool;
+import com.xybakaqaq.flowing.modules.impl.player.BlockIn;
 import com.xybakaqaq.flowing.modules.impl.player.Eagle;
 import com.xybakaqaq.flowing.modules.impl.player.Fucker;
 import com.xybakaqaq.flowing.modules.impl.player.InventoryHelper;
+import com.xybakaqaq.flowing.modules.impl.player.NoRotateSet;
 import com.xybakaqaq.flowing.modules.impl.player.AntiFireballs;
 import com.xybakaqaq.flowing.modules.impl.player.Scaffold;
 import com.xybakaqaq.flowing.modules.impl.render.Animation;
@@ -43,6 +46,7 @@ import com.xybakaqaq.flowing.modules.impl.render.FreeLook;
 import com.xybakaqaq.flowing.modules.impl.render.HUD;
 import com.xybakaqaq.flowing.modules.impl.render.HideArmor;
 import com.xybakaqaq.flowing.modules.impl.render.Keystrokes;
+import com.xybakaqaq.flowing.modules.impl.render.NameTags;
 
 public class ModuleManager {
     private static final ModuleManager INSTANCE = new ModuleManager();
@@ -67,6 +71,7 @@ public class ModuleManager {
         register(new Animation());
         register(new Keystrokes());
         register(new ESP());
+        register(new NameTags());
         register(new Chams());
         register(new AntiBots());
         register(new AntiFireballs());
@@ -80,12 +85,15 @@ public class ModuleManager {
         register(new KillAura());
         register(new Velocity());
         register(new InvMove());
+        register(new SafeWalk());
         register(new Scaffold());
         register(new AutoPlace());
         register(new AutoTool());
+        register(new BlockIn());
         register(new Fucker());
         register(new Eagle());
         register(new InventoryHelper());
+        register(new NoRotateSet());
         register(new Camera());
         register(new HideArmor());
         register(new FreeLook());

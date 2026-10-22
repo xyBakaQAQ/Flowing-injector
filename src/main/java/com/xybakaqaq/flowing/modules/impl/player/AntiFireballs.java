@@ -23,6 +23,7 @@ import com.xybakaqaq.flowing.modules.settings.Setting;
 import com.xybakaqaq.flowing.utils.rotations.MovementFix;
 import com.xybakaqaq.flowing.utils.rotations.Rotation;
 import com.xybakaqaq.flowing.utils.rotations.RotationManager;
+import com.xybakaqaq.flowing.utils.rotations.RotationSmoothing;
 
 /** Punches incoming, visible fireballs using the server's last rotation. */
 public final class AntiFireballs extends Module {
@@ -36,6 +37,7 @@ public final class AntiFireballs extends Module {
     private final NumberSetting horizontalSpeed = addSetting(new NumberSetting("HorizontalSpeed", 180, 1, 180, 1));
     private final NumberSetting verticalSpeed = addSetting(new NumberSetting("VerticalSpeed", 180, 1, 180, 1));
     private final ModeSetting movementFix = addSetting(new ModeSetting("MovementFix", "Silent", "Off", "Strict", "Silent"));
+    private final RotationSmoothing smoothing;
 
     private LocalPlayer owner;
     private ClientLevel level;
@@ -49,6 +51,7 @@ public final class AntiFireballs extends Module {
         horizontalSpeed.visibleWhen(rotations::isEnabled);
         verticalSpeed.visibleWhen(rotations::isEnabled);
         movementFix.visibleWhen(rotations::isEnabled);
+        smoothing = new RotationSmoothing(this::addSetting, rotations::isEnabled, "Rotations");
     }
 
     @Override
@@ -96,8 +99,8 @@ public final class AntiFireballs extends Module {
         if (rotations.isEnabled()) {
             MovementFix correction = movementFix.is("Off") ? MovementFix.OFF
                     : movementFix.is("Strict") ? MovementFix.STRICT : MovementFix.SILENT;
-            RotationManager.setLinearTarget(new Rotation(eyes, point), horizontalSpeed.getValue().floatValue(),
-                    verticalSpeed.getValue().floatValue(), 200, correction);
+            smoothing.aim(new Rotation(eyes, point), horizontalSpeed.getValue().floatValue(),
+                    verticalSpeed.getValue().floatValue(), 200, correction, target);
             RotationManager.advanceForAttack();
         }
         Rotation attackRotation = rotations.isEnabled() ? RotationManager.getLastSentRotation() : Rotation.player();

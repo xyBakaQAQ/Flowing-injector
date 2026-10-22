@@ -37,7 +37,8 @@ public final class PatchRegistry {
             resident("ClientHooksPatch"),
             resident("KeyboardHandlerPatch"),
             resident("EntityTurnPatch"),
-            resident("GuiPatch")
+            resident("GuiPatch"),
+            resident("ContextualBarRendererPatch")
     );
 
     private PatchRegistry() {}

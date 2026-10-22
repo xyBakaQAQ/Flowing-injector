@@ -699,6 +699,12 @@ public final class ConfigManager {
 
     private static JsonElement moduleSettingValue(Module module, JsonObject settings, Setting<?> setting) {
         JsonElement value = settings.get(setting.getName());
+        JsonElement oldEspMode = module.getName().equals("ESP") ? settings.get("Mode") : null;
+        if (oldEspMode != null && oldEspMode.isJsonPrimitive() && oldEspMode.getAsJsonPrimitive().isString()
+                && oldEspMode.getAsString().equalsIgnoreCase("lb2d")) {
+            if (setting.getName().equals("Mode")) return new JsonPrimitive("2D");
+            if (setting.getName().equals("LBStyle") && value == null) return new JsonPrimitive(true);
+        }
         // KillAura called its close-target range AimRange in older profiles.
         if (value == null && module.getName().equals("KillAura") && setting.getName().equals("Range")) {
             return settings.get("AimRange");

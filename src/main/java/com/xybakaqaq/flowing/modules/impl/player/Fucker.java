@@ -10,11 +10,8 @@ import java.util.Set;
 
 import org.lwjgl.glfw.GLFW;
 
-import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.client.renderer.MultiBufferSource;
-import net.minecraft.client.renderer.ShapeRenderer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
@@ -54,6 +51,7 @@ import com.xybakaqaq.flowing.utils.render.RenderUtils;
 import com.xybakaqaq.flowing.utils.rotations.MovementFix;
 import com.xybakaqaq.flowing.utils.rotations.Rotation;
 import com.xybakaqaq.flowing.utils.rotations.RotationManager;
+import com.xybakaqaq.flowing.utils.rotations.RotationSmoothing;
 
 /** Break beds by clearing their cover, optionally reaching through a one-block opening. */
 public final class Fucker extends Module {
@@ -88,6 +86,7 @@ public final class Fucker extends Module {
     private final BooleanSetting targetRendering = addSetting(new BooleanSetting("TargetRendering", true));
     private final BooleanSetting progress = addSetting(new BooleanSetting("Progress", true));
     private final ColorSetting color = addSetting(new ColorSetting("Color", 0xFFE36D77));
+    private final RotationSmoothing smoothing;
 
     private LocalPlayer session;
     private ClientLevel sessionLevel;
@@ -134,6 +133,7 @@ public final class Fucker extends Module {
         for (var setting : List.of(targetRendering, progress, color)) setting.inGroup("Rendering");
         progress.visibleWhen(targetRendering::isEnabled);
         color.visibleWhen(targetRendering::isEnabled);
+        smoothing = new RotationSmoothing(this::addSetting, rotations::isEnabled, "Rotations");
     }
 
     @Override
@@ -177,7 +177,7 @@ public final class Fucker extends Module {
         if (rotations.isEnabled()) {
             MovementFix correction = movementFix.is("Off") ? MovementFix.OFF
                     : movementFix.is("Strict") ? MovementFix.STRICT : MovementFix.SILENT;
-            RotationManager.setLinearTarget(next.aim.rotation, horizontalSpeed.getValue().floatValue(),
+            smoothing.aim(next.aim.rotation, horizontalSpeed.getValue().floatValue(),
                     verticalSpeed.getValue().floatValue(), prioritizeOverKillAura.isEnabled() ? 10 : -10, correction);
             RotationManager.advanceForPlacement();
         }
@@ -243,7 +243,7 @@ public final class Fucker extends Module {
         if (mc.player == null || mc.level == null || mc.gameMode == null || mc.getConnection() == null
                 || !mc.player.isAlive() || mc.player.isSpectator() || mc.isPaused()
                 || !mc.isWindowActive() || mc.getOverlay() != null
-                || mc.player.isHandsBusy() || Scaffold.isPlacing()) return false;
+                || mc.player.isHandsBusy() || Scaffold.isPlacing() || BlockIn.isPlacing()) return false;
         if (mc.screen != null && (!ignoreOpenInventory.isEnabled()
                 || !(mc.screen instanceof net.minecraft.client.gui.screens.inventory.AbstractContainerScreen<?>))) return false;
         // A physical attack always hands mining back to the player.
@@ -640,22 +640,9 @@ public final class Fucker extends Module {
                 || mc.player == null || mc.level == null || mc.options.hideGui || !module.canOperate()) return;
         VoxelShape shape = module.shape(module.target.pos);
         if (shape.isEmpty()) return;
-        Vec3 camera = event.getCamera().getPosition();
-        AABB box = shape.bounds().move(module.target.pos).inflate(0.002).move(camera.scale(-1));
-        int argb = module.color.getColor();
-        float red = (argb >>> 16 & 255) / 255f;
-        float green = (argb >>> 8 & 255) / 255f;
-        float blue = (argb & 255) / 255f;
-        PoseStack pose = new PoseStack();
-        pose.mulPose(event.getModelViewMatrix());
-        MultiBufferSource.BufferSource buffers = mc.renderBuffers().bufferSource();
-        ShapeRenderer.renderLineBox(pose, buffers.getBuffer(RenderUtils.LINES_NO_DEPTH), box, red, green, blue, 1f);
         float completed = module.progress.isEnabled() && module.miningPos != null && mc.gameMode != null
                 ? Math.clamp((mc.gameMode.getDestroyStage() + 1) / 10f, 0f, 1f) : 0f;
-        double height = box.minY + box.getYsize() * (completed > 0 ? completed : 1);
-        ShapeRenderer.addChainedFilledBoxVertices(pose, buffers.getBuffer(RenderUtils.FILLED_BOX_NO_DEPTH),
-                box.minX, box.minY, box.minZ, box.maxX, height, box.maxZ, red, green, blue, completed > 0 ? 0.28f : 0.12f);
-        buffers.endBatch(RenderUtils.LINES_NO_DEPTH);
-        buffers.endBatch(RenderUtils.FILLED_BOX_NO_DEPTH);
+        RenderUtils.drawWorldBox(event, shape.bounds().move(module.target.pos), module.color.getColor(), true,
+                completed > 0 ? completed : 1, completed > 0 ? 0.28f : 0.12f);
     }
 }

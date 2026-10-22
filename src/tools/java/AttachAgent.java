@@ -16,6 +16,11 @@ public class AttachAgent {
         VirtualMachine vm = VirtualMachine.attach(args[0]);
         try {
             vm.loadAgent(args[1], args.length > 2 ? args[2] : "");
+            var properties = vm.getSystemProperties();
+            if (!"true".equals(properties.getProperty("flowing.agent.loaded"))) {
+                throw new IllegalStateException(properties.getProperty("flowing.agent.error",
+                        "Flowing did not become ready; see flowing-agent.log"));
+            }
             System.out.println("Flowing initialized");
         } finally {
             vm.detach();

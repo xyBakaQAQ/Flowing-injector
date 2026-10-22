@@ -22,6 +22,7 @@ import net.minecraft.world.phys.Vec3;
 
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
+import com.xybakaqaq.flowing.modules.impl.movement.Sprint;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
@@ -29,6 +30,7 @@ import com.xybakaqaq.flowing.utils.combat.TargetUtils;
 import com.xybakaqaq.flowing.utils.rotations.Rotation;
 import com.xybakaqaq.flowing.utils.rotations.RotationManager;
 import com.xybakaqaq.flowing.utils.rotations.MovementFix;
+import com.xybakaqaq.flowing.utils.rotations.RotationSmoothing;
 
 /**
  * KillAura, ported from OpenZen: silent-rotation
@@ -60,6 +62,7 @@ public class KillAura extends Module {
     private final NumberSetting hurtTime = addSetting(new NumberSetting("HurtTime", 10, 0, 10, 1));
     private final NumberSetting fov = addSetting(new NumberSetting("FOV", 360, 10, 360, 1));
     private final BooleanSetting moreParticles = addSetting(new BooleanSetting("MoreParticles", false));
+    private final RotationSmoothing smoothing;
 
     private final List<Entity> targetList = new ArrayList<>();
     private Entity target;
@@ -91,6 +94,7 @@ public class KillAura extends Module {
         maxAps.visibleWhen(() -> delayMode.is("1.8"));
         switchDelay.visibleWhen(() -> switchSize.getValue() > 1);
         multiAttack.visibleWhen(() -> switchSize.getValue() > 1);
+        smoothing = new RotationSmoothing(this::addSetting, rotations::isEnabled, "Rotation");
     }
 
     @Override
@@ -173,9 +177,9 @@ public class KillAura extends Module {
         if (rotations.isEnabled()) {
             MovementFix correction = movementFix.is("Off") ? MovementFix.OFF
                     : movementFix.is("Strict") ? MovementFix.STRICT : MovementFix.SILENT;
-            RotationManager.setLinearTarget(rotationToClosestPoint(target),
+            smoothing.aim(rotationToClosestPoint(target),
                     horizontalTurnSpeed.getValue().floatValue(), verticalTurnSpeed.getValue().floatValue(),
-                    0, correction);
+                    0, correction, target);
             RotationManager.advanceForAttack();
         }
 
@@ -241,7 +245,7 @@ public class KillAura extends Module {
             // would disagree with the movement the server simulates.
             attackingTarget = entity;
             mc.gameMode.attack(mc.player, entity);
-            if (preserveSprint && !SuperKnockback.shouldPreventSprint()) mc.player.setSprinting(true);
+            if (preserveSprint && !Sprint.shouldPreventSprint()) mc.player.setSprinting(true);
         } finally {
             attackingTarget = previousAttackTarget;
             if (movementYaw != null) mc.player.setYRot(cameraYaw);

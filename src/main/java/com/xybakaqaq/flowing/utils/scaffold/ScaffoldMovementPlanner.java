@@ -18,11 +18,12 @@ public final class ScaffoldMovementPlanner {
     private static final double SUPPORT_EPSILON = 1.0E-3;
     private static final double MAX_SUPPORT_DROP = 0.5;
     private final Deque<BlockPos> placed = new ArrayDeque<>();
-    private final Deque<Double> placementOffsets = new ArrayDeque<>();
+    private final Deque<Vec3> placementOffsets = new ArrayDeque<>();
     private float directionAngle = Float.NaN;
     private BlockPos lastSupport;
     private Line line;
     private Vec3 edge;
+    private boolean fittedRoute;
 
     public record Line(Vec3 anchor, Vec3 direction) {
         public Vec3 nearest(Vec3 position) {
@@ -67,6 +68,7 @@ public final class ScaffoldMovementPlanner {
         lastSupport = null;
         line = null;
         edge = null;
+        fittedRoute = false;
     }
 
     /** Eight-way direction with a 30-degree dead band prevents boundary oscillation. */
@@ -81,19 +83,43 @@ public final class ScaffoldMovementPlanner {
     public Vec3 update(LocalPlayer player, Level level, Vec3 movement, int blockY,
                        boolean prediction, double backoff, double cutoff, int warmup) {
         edge = null;
-        BlockPos support = movement.lengthSqr() < 1.0E-6 ? null : findSupport(player, level);
-        updateLine(player.position(), movement, player.onGround(), support != null);
-        if (!prediction || line == null || needsRescue(player, level)) return player.position();
-
+        updateMovementLine(player, level, movement);
+        if (line == null) return player.position();
         Vec3 start = line.nearest(player.position());
         edge = findEdge(level, start, line.direction, player.getBbWidth() * 0.5);
+        if (!prediction || needsRescue(player, level)) return player.position();
         if (edge == null || edge.distanceToSqr(start) <= cutoff * cutoff) return player.position();
-        Vec3 bootstrap = edge.subtract(line.direction.scale(backoff));
+        Vec3 bootstrap = edge.subtract(edge.subtract(player.position()).normalize().scale(backoff));
         if (placementOffsets.isEmpty()) return bootstrap;
-        double average = placementOffsets.stream().mapToDouble(Double::doubleValue).average().orElse(-backoff);
-        Vec3 learned = edge.add(line.direction.scale(average));
+        Vec3 average = Vec3.ZERO;
+        for (Vec3 offset : placementOffsets) average = average.add(offset);
+        average = average.scale(1.0 / placementOffsets.size());
+        Vec3 lateral = new Vec3(-line.direction.z, 0, line.direction.x);
+        Vec3 learned = edge.add(line.direction.scale(average.x)).add(lateral.scale(average.z)).add(0, average.y, 0);
         double blend = warmup <= 0 ? 1 : Math.min(1.0, placementOffsets.size() / (double) warmup);
         return bootstrap.lerp(learned, blend);
+    }
+
+    public void updateMovementLine(LocalPlayer player, Level level, Vec3 movement) {
+        BlockPos support = movement.lengthSqr() < 1.0E-6 ? null : findSupport(player, level);
+        updateLine(player.position(), movement, player.onGround(), support != null);
+    }
+
+    /** Forecast the eye that will use the prepared angle, rather than aiming one walking step behind. */
+    public Vec3 nextEyePosition(LocalPlayer player, Level level, boolean clipEdges) {
+        Vec3 step = player.position().subtract(player.xo, player.yo, player.zo).multiply(1, 0, 1);
+        Vec3 velocity = player.getDeltaMovement().multiply(1, 0, 1);
+        if (step.lengthSqr() > 1 || velocity.lengthSqr() > step.lengthSqr()) step = velocity;
+        if (step.lengthSqr() > 1) step = Vec3.ZERO;
+        if (clipEdges && player.onGround() && step.lengthSqr() > 1.0E-8) {
+            Vec3 limit = findEdge(level, player.position(), step.normalize(), player.getBbWidth() * 0.5);
+            if (limit != null) {
+                double distance = Math.max(0, limit.subtract(player.position()).multiply(1, 0, 1).length() - 0.01);
+                if (distance < step.length()) step = step.normalize().scale(distance);
+            }
+        }
+        double vertical = player.onGround() ? 0 : Math.clamp(player.getDeltaMovement().y, -1, 1);
+        return player.getEyePosition().add(step).add(0, vertical, 0);
     }
 
     /** Rescue actual support loss; route deviation belongs to movement stabilization. */
@@ -126,18 +152,33 @@ public final class ScaffoldMovementPlanner {
     public Line updateLine(Vec3 position, Vec3 movement, boolean grounded, boolean supported) {
         if (movement.lengthSqr() < 1.0E-6) {
             line = null;
+            fittedRoute = false;
             return null;
         }
         Vec3 direction = chooseDirection(movement);
         Line previousLine = line;
         Vec3 anchor = position;
-        // A jump must not discard a route merely because the foot-height slice is now air.
-        boolean airborneRoute = !grounded && previousLine != null;
-        if (airborneRoute && previousLine.direction.dot(direction) >= 0.5) {
-            Vec3 projected = previousLine.nearest(position);
-            anchor = new Vec3(projected.x, position.y, projected.z);
+        boolean sameDirection = previousLine != null && previousLine.direction.dot(direction) > 0.9999;
+        if (previousLine != null && !sameDirection) {
+            placed.clear();
+            placementOffsets.clear();
+            fittedRoute = false;
         }
-        if (placed.size() >= 2) {
+        // A jump must not discard a route merely because the foot-height slice is now air.
+        boolean airborneRoute = !grounded && sameDirection;
+        if (sameDirection) {
+            Vec3 projected = previousLine.nearest(position);
+            if (projected.subtract(position).multiply(1, 0, 1).lengthSqr() <= 4) {
+                anchor = new Vec3(projected.x, position.y, projected.z);
+            } else {
+                placed.clear();
+                placementOffsets.clear();
+                fittedRoute = false;
+            }
+        }
+        // Fit a bridge route once. Re-fitting the latest stair-step pair every
+        // tick moves the lateral anchor and makes the correction chase itself.
+        if (!fittedRoute && placed.size() >= 2) {
             BlockPos last = placed.peekLast();
             BlockPos before = placed.stream().skip(placed.size() - 2L).findFirst().orElseThrow();
             Vec3 a = Vec3.atBottomCenterOf(before), b = Vec3.atBottomCenterOf(last);
@@ -145,6 +186,7 @@ public final class ScaffoldMovementPlanner {
             if (previousDirection.dot(direction) >= 0.5 && b.distanceToSqr(position) < 25) {
                 Vec3 projected = new Line(a, previousDirection).nearest(position);
                 anchor = new Vec3(projected.x, position.y, projected.z);
+                fittedRoute = true;
             } else {
                 placed.clear();
                 placementOffsets.clear();
@@ -156,13 +198,19 @@ public final class ScaffoldMovementPlanner {
     }
 
     public void trackPlaced(BlockPos target, Vec3 position) {
+        trackPlaced(target, position, true);
+    }
+
+    public void trackPlaced(BlockPos target, Vec3 position, boolean learnOffset) {
         if (!target.equals(placed.peekLast())) {
             if (placed.size() == 4) placed.removeFirst();
             placed.addLast(target.immutable());
         }
-        if (line != null && edge != null) {
+        if (learnOffset && line != null && edge != null) {
             if (placementOffsets.size() == 4) placementOffsets.removeFirst();
-            placementOffsets.addLast(position.subtract(edge).dot(line.direction));
+            Vec3 offset = position.subtract(edge);
+            Vec3 lateral = new Vec3(-line.direction.z, 0, line.direction.x);
+            placementOffsets.addLast(new Vec3(offset.dot(line.direction), offset.y, offset.dot(lateral)));
         }
     }
 

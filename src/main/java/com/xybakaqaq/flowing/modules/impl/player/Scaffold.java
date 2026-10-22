@@ -3,6 +3,7 @@ package com.xybakaqaq.flowing.modules.impl.player;
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
+import com.xybakaqaq.flowing.modules.impl.movement.SafeWalk;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
@@ -13,6 +14,7 @@ import com.xybakaqaq.flowing.utils.scaffold.ScaffoldPlacementSearch;
 import com.xybakaqaq.flowing.utils.rotations.MovementFix;
 import com.xybakaqaq.flowing.utils.rotations.Rotation;
 import com.xybakaqaq.flowing.utils.rotations.RotationManager;
+import com.xybakaqaq.flowing.utils.rotations.RotationSmoothing;
 import com.xybakaqaq.flowing.utils.scaffold.ScaffoldRotationState;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.player.ClientInput;
@@ -26,6 +28,7 @@ import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.entity.player.Input;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -42,6 +45,9 @@ public class Scaffold extends Module {
     private final BooleanSetting silent = addSetting(new BooleanSetting("Silent", true));
     private final NumberSetting slotResetDelay = addSetting(new NumberSetting("SlotResetDelay", 5, 0, 40, 1));
     private final BooleanSetting keepY = addSetting(new BooleanSetting("KeepY", false));
+    private final NumberSetting scanRange = addSetting(new NumberSetting("ScanRange", 3, 1, 4, 1));
+    private final BooleanSetting expand = addSetting(new BooleanSetting("Expand", false));
+    private final NumberSetting expandLength = addSetting(new NumberSetting("ExpandLength", 4, 1, 10, 1));
     private final NumberSetting delay = addSetting(new NumberSetting("DelayTicks", 0, 0, 10, 1));
     private final BooleanSetting swing = addSetting(new BooleanSetting("Swing", true));
     private final BooleanSetting rotations = addSetting(new BooleanSetting("Rotations", true));
@@ -57,7 +63,10 @@ public class Scaffold extends Module {
     private final NumberSetting resetThreshold = addSetting(new NumberSetting("ResetThreshold", 2, 1, 10, 0.5));
     private final ModeSetting movementFix = addSetting(new ModeSetting("MovementFix", "Silent", "Off", "Strict", "Silent"));
     private final BooleanSetting stabilizeMovement = addSetting(new BooleanSetting("StabilizeMovement", true));
+    private final BooleanSetting disableSprint = addSetting(new BooleanSetting("DisableSprint", false));
+    private final BooleanSetting safeWalk = addSetting(new BooleanSetting("SafeWalk", true));
     private final BooleanSetting edgeSneak = addSetting(new BooleanSetting("EdgeSneak", false));
+    private final RotationSmoothing smoothing;
 
     private LocalPlayer session;
     private ClientLevel sessionLevel;
@@ -68,6 +77,8 @@ public class Scaffold extends Module {
     private int selectedSlot = -1;
     private boolean forcingSneak;
     private boolean preparingPlacement;
+    private boolean operating;
+    private boolean lastExpand;
     private final ScaffoldRotationState rotationState = new ScaffoldRotationState();
     private final ScaffoldMovementPlanner planner = new ScaffoldMovementPlanner();
 
@@ -77,21 +88,24 @@ public class Scaffold extends Module {
             setting.inGroup(setting == rotations || setting == movementFix || setting == rotationMode
                     || setting == horizontalTurnSpeed || setting == verticalTurnSpeed
                     || setting == ticksUntilReset || setting == resetThreshold ? "Rotation"
-                    : setting == stabilizeMovement ? "Movement"
-                    : setting == edgeSneak ? "Safety"
+                    : setting == stabilizeMovement || setting == disableSprint ? "Movement"
+                    : setting == edgeSneak || setting == safeWalk ? "Safety"
                     : setting == prediction || setting == bootstrapBackoff || setting == predictionCutoff
                     || setting == warmupPlacements ? "Prediction" : "Placement");
         }
         movementFix.visibleWhen(rotations::isEnabled);
         silent.visibleWhen(autoSwitch::isEnabled);
         slotResetDelay.visibleWhen(() -> autoSwitch.isEnabled() && silent.isEnabled());
-        rotationMode.visibleWhen(rotations::isEnabled);
+        rotationMode.visibleWhen(() -> rotations.isEnabled() && !expand.isEnabled());
+        expandLength.visibleWhen(expand::isEnabled);
+        scanRange.visibleWhen(() -> !expand.isEnabled());
         for (var setting : new NumberSetting[]{bootstrapBackoff, predictionCutoff, warmupPlacements}) {
             setting.visibleWhen(prediction::isEnabled);
         }
         for (var setting : new NumberSetting[]{horizontalTurnSpeed, verticalTurnSpeed, ticksUntilReset, resetThreshold}) {
             setting.visibleWhen(rotations::isEnabled);
         }
+        smoothing = new RotationSmoothing(this::addSetting, rotations::isEnabled, "Rotation");
     }
 
     @Override
@@ -109,6 +123,8 @@ public class Scaffold extends Module {
 
     private void resetSession() {
         preparingPlacement = false;
+        operating = false;
+        lastExpand = expand.isEnabled();
         SilentHotbar.reset(this);
         session = null;
         sessionLevel = null;
@@ -122,6 +138,8 @@ public class Scaffold extends Module {
     @Override
     public void onTick() {
         preparingPlacement = false;
+        operating = false;
+        if (shouldDisableSprint()) mc.player.setSprinting(false);
         if (mc.player != session || mc.level != sessionLevel) {
             releaseSneak();
             resetSession();
@@ -145,7 +163,12 @@ public class Scaffold extends Module {
             planner.reset();
             return;
         }
-
+        operating = true;
+        if (lastExpand != expand.isEnabled()) {
+            planner.reset();
+            rotationState.clear();
+            lastExpand = expand.isEnabled();
+        }
         if (!rotations.isEnabled()) rotationState.clear();
 
         // Vanilla evaluates sprint eligibility from the movement-corrected input.
@@ -173,15 +196,14 @@ public class Scaffold extends Module {
         // Click only with an angle already sent; do not inject a second movement in this tick.
         Rotation aim = placementRotation();
         if (placement != null) {
-            BlockHitResult hit = aim == null ? null : rayTrace(aim);
-            if (matches(hit, placement) && mc.player.tickCount >= nextPlaceTick && selectSlot(placement.slot)) {
+            BlockHitResult hit = verifyClick(placement, aim);
+            if (hit != null && mc.player.tickCount >= nextPlaceTick && selectSlot(placement.slot)) {
                 ItemStack stack = mc.player.getItemInHand(placement.hand);
-                var context = new BlockPlaceContext(mc.player, placement.hand, stack, hit);
-                if (context.canPlace() && context.getClickedPos().equals(placement.target)) {
+                if (canPlace(stack, placement.hand, hit, placement.target)) {
                     var result = mc.gameMode.useItemOn(mc.player, placement.hand, hit);
                     if (result.consumesAction()) {
                         if (!mc.level.getBlockState(placement.target).canBeReplaced()) {
-                            planner.trackPlaced(placement.target, mc.player.position());
+                            planner.trackPlaced(placement.target, mc.player.position(), !placement.expanding);
                         }
                         if (swing.isEnabled()) mc.player.swing(placement.hand);
                         nextPlaceTick = mc.player.tickCount + delay.getValue().intValue() + 1;
@@ -197,7 +219,7 @@ public class Scaffold extends Module {
         Rotation next = rotationState.target(mc.player.tickCount, RotationManager.getSentRotation(),
                 Rotation.player(), resetThreshold.getValue());
         if (next != null) {
-            RotationManager.setLinearTarget(next, horizontalTurnSpeed.getValue().floatValue(),
+            smoothing.aim(next, horizontalTurnSpeed.getValue().floatValue(),
                     verticalTurnSpeed.getValue().floatValue(), 100, correction());
         }
     }
@@ -208,14 +230,17 @@ public class Scaffold extends Module {
     }
 
     private Placement findPlacement(int y, Vec3 predicted, boolean rescue) {
+        boolean expanding = expand.isEnabled() && !rescue;
         Rotation reference = rotations.isEnabled() ? RotationManager.getLastSentRotation() : Rotation.player();
         if (reference == null) reference = Rotation.player();
         // Future eyes prepare smooth aiming; emergency candidates must be clickable by the live eye.
-        Vec3 eyes = rescue ? mc.player.getEyePosition() : predicted.add(0, mc.player.getEyeHeight(), 0);
+        Vec3 eyes = rescue || expanding ? mc.player.getEyePosition() : predicted.add(0, mc.player.getEyeHeight(), 0);
         var slots = new HashMap<BlockPos, Integer>();
         Predicate<BlockPos> allowedTarget = target -> {
-            if (mc.level.isOutsideBuildHeight(target) || !mc.level.getWorldBorder().isWithinBounds(target)
+            if (!mc.level.hasChunkAt(target) || mc.level.isOutsideBuildHeight(target) || !mc.level.getWorldBorder().isWithinBounds(target)
                     || !mc.level.getBlockState(target).canBeReplaced()) return false;
+            if (expanding && eyes.distanceToSqr(Vec3.atCenterOf(target))
+                    > mc.player.blockInteractionRange() * mc.player.blockInteractionRange()) return false;
             int slot = findBlockSlot(target);
             if (slot == -1) return false;
             slots.put(target, slot);
@@ -226,23 +251,38 @@ public class Scaffold extends Module {
             int slot = slots.get(target);
             InteractionHand hand = slot == -2 ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
             ItemStack stack = slot == -2 ? mc.player.getOffhandItem() : mc.player.getInventory().getItem(slot);
-            var context = new BlockPlaceContext(mc.player, hand, stack, hit);
-            return context.canPlace() && context.getClickedPos().equals(target);
+            return canPlace(stack, hand, hit, target);
         };
         Rotation sent = placementRotation();
-        BlockHitResult liveHit = rescue && sent != null ? rayTrace(sent) : null;
         var plan = rescue
                 ? ScaffoldPlacementSearch.findRescue(mc.level, predicted, mc.player.getDeltaMovement(), eyes, y,
                         mc.player.getBbWidth() * 0.5, reference, rotationMode.getValue(),
-                        CollisionContext.of(mc.player), mc.player.blockInteractionRange(), allowedTarget, allowedClick,
-                        candidate -> matches(liveHit, candidate.hit()) && allowedClick.test(candidate.target(), liveHit))
+                        CollisionContext.of(mc.player), mc.player.blockInteractionRange(), scanRange.getValue().intValue(),
+                        allowedTarget, allowedClick, candidate -> {
+                            BlockHitResult hit = verifyClick(candidate.hit(), candidate.minPlacementY(), sent);
+                            return hit != null && allowedClick.test(candidate.target(), hit);
+                        })
+                : expanding ? ScaffoldPlacementSearch.findExpand(mc.level, predicted, eyes, y, mc.player.getYRot(),
+                        expandLength.getValue().intValue(), reference, CollisionContext.of(mc.player),
+                        mc.player.blockInteractionRange(), allowedTarget, allowedClick)
                 : ScaffoldPlacementSearch.find(mc.level, predicted, eyes, y, planner.line(), reference,
                         rotationMode.getValue(), CollisionContext.of(mc.player), mc.player.blockInteractionRange(),
-                        allowedTarget, allowedClick);
+                        scanRange.getValue().intValue(), allowedTarget, allowedClick);
         if (plan == null) return null;
         int slot = slots.get(plan.target());
-        return new Placement(plan.target(), plan.hit(), plan.rotation(), slot,
-                slot == -2 ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND);
+        // The interaction uses the last delivered angle on the next tick. Aim
+        // from that tick's expected eye, including SafeWalk's limit at the edge.
+        Vec3 aimPoint = expanding ? Vec3.atCenterOf(plan.target()) : plan.hit().getLocation();
+        Rotation aim = rotations.isEnabled() ? new Rotation(planner.nextEyePosition(mc.player, mc.level,
+                SafeWalk.protects(mc.player) && !mc.options.keyJump.isDown()), aimPoint) : plan.rotation();
+        return new Placement(plan.target(), plan.hit(), aim, slot,
+                slot == -2 ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND, plan.minPlacementY(), expanding);
+    }
+
+    private boolean canPlace(ItemStack stack, InteractionHand hand, BlockHitResult hit, BlockPos target) {
+        if (!(stack.getItem() instanceof BlockItem item) || !item.getBlock().isEnabled(mc.level.enabledFeatures())) return false;
+        BlockPlaceContext context = item.updatePlacementContext(new BlockPlaceContext(mc.player, hand, stack, hit));
+        return context != null && context.canPlace() && context.getClickedPos().equals(target);
     }
 
     private Rotation placementRotation() {
@@ -281,14 +321,25 @@ public class Scaffold extends Module {
         return mc.level.clip(new ClipContext(eyes, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, mc.player));
     }
 
-    private boolean matches(BlockHitResult hit, Placement placement) {
-        return matches(hit, placement.hit);
+    private BlockHitResult verifyClick(BlockHitResult expected, double minY, Rotation rotation) {
+        if (rotation == null) return null;
+        BlockHitResult hit = rayTrace(rotation);
+        return hit.getType() == HitResult.Type.BLOCK && !hit.isInside()
+                && hit.getBlockPos().equals(expected.getBlockPos()) && hit.getDirection() == expected.getDirection()
+                && hit.getLocation().y >= minY - 1.0E-7 ? hit : null;
     }
 
-    private boolean matches(BlockHitResult hit, BlockHitResult expected) {
-        return hit != null && hit.getType() == HitResult.Type.BLOCK && !hit.isInside()
-                && hit.getBlockPos().equals(expected.getBlockPos())
-                && hit.getDirection() == expected.getDirection();
+    private BlockHitResult verifyClick(Placement placement, Rotation rotation) {
+        BlockHitResult actual = verifyClick(placement.hit, placement.minPlacementY, rotation);
+        if (actual != null || !placement.expanding || rotation == null) return actual;
+        // LB Expand permits the planned hit on a support's hidden face. Keep it
+        // within live reach and wait for a delivered angle aimed at the new block.
+        Vec3 eyes = mc.player.getEyePosition();
+        double reach = mc.player.blockInteractionRange();
+        if (eyes.distanceToSqr(placement.hit.getLocation()) > reach * reach
+                || eyes.distanceToSqr(Vec3.atCenterOf(placement.target)) > reach * reach) return null;
+        Rotation required = new Rotation(eyes, Vec3.atCenterOf(placement.target));
+        return rotation.distanceTo(required) <= 2 ? placement.hit : null;
     }
 
     private boolean selectSlot(int slot) {
@@ -350,6 +401,20 @@ public class Scaffold extends Module {
         return module != null && module.isEnabled();
     }
 
+    /** The opt-in sprint restriction lasts while Scaffold is enabled, including between placements. */
+    public static boolean shouldDisableSprint() {
+        Scaffold module = ModuleManager.getInstance().getModule(Scaffold.class);
+        return module != null && module.isEnabled() && module.disableSprint.isEnabled()
+                && mc.player != null && mc.level != null && !mc.player.isSpectator()
+                && !mc.player.getAbilities().flying && !mc.player.isPassenger();
+    }
+
+    public static boolean protectsEdges(Player player) {
+        Scaffold module = ModuleManager.getInstance().getModule(Scaffold.class);
+        return module != null && module.isEnabled() && module.operating && module.safeWalk.isEnabled()
+                && player == mc.player && module.session == player && module.sessionLevel == mc.level;
+    }
+
     /** A standing, enabled Scaffold should not reserve the breaking tool or rotation. */
     public static boolean isPlacing() {
         Scaffold module = ModuleManager.getInstance().getModule(Scaffold.class);
@@ -361,14 +426,23 @@ public class Scaffold extends Module {
     public static Input stabilizeInput(ClientInput input, float viewYaw) {
         Input keys = input.keyPresses;
         Scaffold module = ModuleManager.getInstance().getModule(Scaffold.class);
-        if (module == null || !module.isEnabled() || !module.stabilizeMovement.isEnabled()
+        if (module == null || !module.isEnabled() || !module.operating
                 || mc.player == null || input != mc.player.input || mc.screen != null
                 || mc.player != module.session || mc.level != module.sessionLevel) {
             return keys;
         }
+        int forward = (keys.forward() ? 1 : 0) - (keys.backward() ? 1 : 0);
+        int sideways = (keys.left() ? 1 : 0) - (keys.right() ? 1 : 0);
+        double yaw = Math.toRadians(viewYaw);
+        Vec3 movement = new Vec3(sideways * Math.cos(yaw) - forward * Math.sin(yaw), 0,
+                forward * Math.cos(yaw) + sideways * Math.sin(yaw));
+        // Refresh from this tick's raw input before silent rotation transforms it.
+        module.planner.updateMovementLine(mc.player, mc.level, movement);
+        if (!module.stabilizeMovement.isEnabled()) return keys;
         return module.planner.stabilizeInput(keys, viewYaw, mc.player.position(),
                 mc.player.getDeltaMovement(), mc.player.onGround());
     }
 
-    private record Placement(BlockPos target, BlockHitResult hit, Rotation rotation, int slot, InteractionHand hand) {}
+    private record Placement(BlockPos target, BlockHitResult hit, Rotation rotation, int slot,
+                             InteractionHand hand, double minPlacementY, boolean expanding) {}
 }

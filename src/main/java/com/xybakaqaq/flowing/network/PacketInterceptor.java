@@ -10,11 +10,13 @@ import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 
 import com.xybakaqaq.flowing.Flowing;
 import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
 import com.xybakaqaq.flowing.modules.impl.combat.FakeLag;
 import com.xybakaqaq.flowing.modules.impl.combat.Velocity;
+import com.xybakaqaq.flowing.modules.impl.player.BlockIn;
 import com.xybakaqaq.flowing.utils.rotations.Rotation;
 import com.xybakaqaq.flowing.utils.rotations.RotationManager;
 
@@ -103,6 +105,10 @@ public final class PacketInterceptor {
 
     /** Queuing a rotation is not delivery; retain each packet's original angle during replay. */
     private static void markSent(Packet<?> packet) {
+        if (packet instanceof ServerboundPlayerActionPacket action
+                && action.getAction() == ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK) {
+            BlockIn.observeBroken(action.getPos());
+        }
         if (packet instanceof ServerboundMovePlayerPacket movement && movement.hasRotation()) {
             RotationManager.markSent(new Rotation(movement.getYRot(0), movement.getXRot(0)));
         }

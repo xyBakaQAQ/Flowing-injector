@@ -66,6 +66,10 @@ neoForge {
 configurations {
     runtimeClasspath.extendsFrom localRuntime
     shade
+    proguard {
+        canBeConsumed = false
+        canBeResolved = true
+    }
 }
 
 dependencies {
@@ -76,6 +80,7 @@ dependencies {
     // loader, which does not have ASM in every environment
     shade "org.ow2.asm:asm:9.8"
     shade "org.ow2.asm:asm-tree:9.8"
+    proguard "com.guardsquare:proguard-base:${proguard_version}"
 
     // Example optional mod dependency with JEI
     // The JEI API is declared for compile time use, while the full JEI artifact is used at runtime
@@ -259,20 +264,122 @@ sourceSets {
 
 // The agent jar carries the whole client (main classes + agent entry point);
 // the Java agent manages the client loader with the game's class loader as parent.
-def agentJar = tasks.register('agentJar', Jar) {
+def rawAgentJar = tasks.register('rawAgentJar', Jar) {
     group = 'build'
-    description = 'Builds build/native/flowing-agent.jar, the self-contained client loaded by flowing.dll'
+    description = 'Packages the unprocessed client for ProGuard, outside the native distribution directory'
     archiveBaseName = 'flowing-agent'
     archiveVersion = ''
-    destinationDirectory = layout.buildDirectory.dir('native')
+    destinationDirectory = layout.buildDirectory.dir('intermediates/agent')
     from(sourceSets.main.output) {
         exclude 'META-INF/neoforge.mods.toml'
         exclude 'META-INF/services/cpw.mods.modlauncher.api.ITransformationService'
         exclude 'META-INF/services/net.neoforged.neoforgespi.locating.IModFileCandidateLocator'
     }
     from sourceSets.agent.output
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    manifest {
+        attributes 'Agent-Class': 'com.xybakaqaq.flowing.agent.PatchAgent',
+                'Can-Redefine-Classes': 'true',
+                'Can-Retransform-Classes': 'true'
+    }
+}
+
+/** Explicit task properties keep the obfuscation step compatible with Gradle's configuration cache. */
+abstract class ObfuscateAgentTask extends DefaultTask {
+    @Classpath
+    abstract ConfigurableFileCollection getToolClasspath()
+
+    @Classpath
+    abstract ConfigurableFileCollection getLibraryClasspath()
+
+    @InputFile
+    @PathSensitive(PathSensitivity.NONE)
+    abstract RegularFileProperty getInputJar()
+
+    @InputFile
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract RegularFileProperty getRulesFile()
+
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getJmodsDirectory()
+
+    @InputFile
+    @PathSensitive(PathSensitivity.NONE)
+    abstract RegularFileProperty getJavaExecutable()
+
+    @OutputFile
+    abstract RegularFileProperty getOutputJar()
+
+    @OutputFile
+    abstract RegularFileProperty getMappingFile()
+
+    @OutputFile
+    abstract RegularFileProperty getSeedsFile()
+
+    @Inject
+    abstract ExecOperations getExecOps()
+
+    @TaskAction
+    void obfuscate() {
+        def output = outputJar.get().asFile
+        def mapping = mappingFile.get().asFile
+        def seeds = seedsFile.get().asFile
+        output.parentFile.mkdirs()
+        mapping.parentFile.mkdirs()
+        def arguments = [
+                '@' + rulesFile.get().asFile.absolutePath,
+                '-injars', inputJar.get().asFile.absolutePath + '(!**module-info.class,!META-INF/versions/**)',
+                '-outjars', output.absolutePath,
+                '-printmapping', mapping.absolutePath,
+                '-printseeds', seeds.absolutePath
+        ]
+        // Minecraft uses more than java.base: include desktop, instrumentation and the other JDK modules.
+        jmodsDirectory.get().asFile.listFiles().findAll { it.name.endsWith('.jmod') }.sort { it.name }.each {
+            arguments.addAll(['-libraryjars', it.absolutePath + '(!**.jar;!**module-info.class)'])
+        }
+        libraryClasspath.files.sort { it.absolutePath }.each {
+            arguments.addAll(['-libraryjars', it.absolutePath + '(!**module-info.class,!META-INF/versions/**)'])
+        }
+        def toolFiles = toolClasspath
+        def executableFile = javaExecutable.get().asFile
+        execOps.javaexec {
+            executable = executableFile.absolutePath
+            classpath = toolFiles
+            mainClass = 'proguard.ProGuard'
+            maxHeapSize = '1G'
+            jvmArgs '-Dfile.encoding=UTF-8'
+            args arguments
+        }
+    }
+}
+
+def proguardAgent = tasks.register('proguardAgent', ObfuscateAgentTask) {
+    group = 'build'
+    description = 'Obfuscates client bytecode and saves mappings under build/proguard'
+    inputJar = rawAgentJar.flatMap { it.archiveFile }
+    rulesFile = layout.projectDirectory.file('proguard-rules.pro')
+    toolClasspath.from(configurations.proguard)
+    libraryClasspath.from(sourceSets.main.compileClasspath)
+    jmodsDirectory = new File(jniJdkHome, 'jmods')
+    javaExecutable = new File(jniJdkHome, 'bin/java.exe')
+    outputJar = layout.buildDirectory.file('intermediates/agent/flowing-client-obfuscated.jar')
+    mappingFile = layout.buildDirectory.file('proguard/mapping.txt')
+    seedsFile = layout.buildDirectory.file('proguard/seeds.txt')
+}
+
+def agentJar = tasks.register('agentJar', Jar) {
+    group = 'build'
+    description = 'Builds the obfuscated, self-contained client loaded by flowing.dll'
+    dependsOn proguardAgent
+    archiveBaseName = 'flowing-agent'
+    archiveVersion = ''
+    destinationDirectory = layout.buildDirectory.dir('native')
+    from(zipTree(proguardAgent.flatMap { it.outputJar }))
+    // Keep the dependency API intact: the game loader may supply its own ASM.
     from configurations.shade.collect { zipTree(it) }
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    exclude '**/module-info.class', 'module-info.class'
     manifest {
         attributes 'Agent-Class': 'com.xybakaqaq.flowing.agent.PatchAgent',
                 'Can-Redefine-Classes': 'true',

@@ -7,6 +7,16 @@ import com.xybakaqaq.flowing.asm.annotation.Patch;
 @Patch("net.minecraft.client.player.LocalPlayer")
 public class LocalPlayerPatch {
 
+    @Inject(method = "sendPosition", desc = "()V",
+            field = "net/minecraft/client/player/LocalPlayer.yRotLast:F",
+            callback = "prop-field:flowing.callback.rotation.sentYaw", returnValue = "")
+    public static void sentYawHook() {}
+
+    @Inject(method = "sendPosition", desc = "()V",
+            field = "net/minecraft/client/player/LocalPlayer.xRotLast:F",
+            callback = "prop-field:flowing.callback.rotation.sentPitch", returnValue = "")
+    public static void sentPitchHook() {}
+
     @Inject(method = "aiStep", desc = "()V", callback = ".preAiStep()Z", returnValue = "")
     public static void preAiStepHook() {
     }
@@ -18,19 +28,19 @@ public class LocalPlayerPatch {
 
     @Inject(method = "aiStep", desc = "()V",
             invoke = "net/minecraft/client/player/LocalPlayer.canStartSprinting()Z",
-            callback = "prop-value:flowing.callback.superknockback.canStart", returnValue = "")
+            callback = "prop-value:flowing.callback.sprint.canStart", returnValue = "")
     public static void canStartSprintingHook() {
     }
 
     @Inject(method = "aiStep", desc = "()V",
             invoke = "net/minecraft/client/player/LocalPlayer.shouldStopRunSprinting()Z",
-            callback = "prop-value:flowing.callback.superknockback.shouldStop", returnValue = "")
+            callback = "prop-value:flowing.callback.sprint.shouldStop", returnValue = "")
     public static void shouldStopSprintingHook() {
     }
 
     @Inject(method = "aiStep", desc = "()V",
             invoke = "net/minecraft/client/player/LocalPlayer.shouldStopSwimSprinting()Z",
-            callback = "prop-value:flowing.callback.superknockback.shouldStop", returnValue = "")
+            callback = "prop-value:flowing.callback.sprint.shouldStop", returnValue = "")
     public static void shouldStopSwimSprintingHook() {
     }
 

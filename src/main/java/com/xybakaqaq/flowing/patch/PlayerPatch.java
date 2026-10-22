@@ -5,6 +5,12 @@ import com.xybakaqaq.flowing.asm.annotation.Patch;
 
 @Patch("net.minecraft.world.entity.player.Player")
 public class PlayerPatch {
+    @Inject(method = "maybeBackOffFromEdge",
+            desc = "(Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/world/entity/MoverType;)Lnet/minecraft/world/phys/Vec3;",
+            invoke = "net/minecraft/world/entity/player/Player.isStayingOnGroundSurface()Z",
+            callback = "prop-value:flowing.callback.safewalk.ground", returnValue = "")
+    public static void safeWalkHook() {}
+
     @Inject(method = "getName", desc = "()Lnet/minecraft/network/chat/Component;",
             invoke = "com/mojang/authlib/GameProfile.getName()Ljava/lang/String;",
             callback = "prop-value:flowing.callback.ec.playerName", returnValue = "")
