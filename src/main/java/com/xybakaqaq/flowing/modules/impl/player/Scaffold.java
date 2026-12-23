@@ -6,6 +6,7 @@ import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
+import com.xybakaqaq.flowing.modules.impl.render.ClickGUI;
 import com.xybakaqaq.flowing.utils.input.KeyUtil;
 import com.xybakaqaq.flowing.utils.inventory.SilentHotbar;
 import com.xybakaqaq.flowing.utils.scaffold.ScaffoldMovementPlanner;
@@ -170,7 +171,7 @@ public class Scaffold extends Module {
             lastSilentSelection = silentSelection;
         }
         if (mc.player == null || mc.level == null || mc.gameMode == null || mc.getConnection() == null
-                || mc.screen != null || !mc.isWindowActive() || mc.getOverlay() != null
+                || mc.screen != null && !ClickGUI.ownsMovementInput() || !mc.isWindowActive() || mc.getOverlay() != null
                 || mc.player.isSpectator() || mc.player.isPassenger()
                 || mc.player.getAbilities().flying || mc.player.isInWater() || mc.player.isInLava()
                 || mc.player.isFallFlying() || mc.player.isUsingItem() || mc.options.keyAttack.isDown()) {
@@ -275,14 +276,15 @@ public class Scaffold extends Module {
     }
 
     private boolean stayStraight() {
-        boolean tower = mc.options.keyJump.isDown() && movementDirection().horizontalDistanceSqr() < 1.0E-6;
+        boolean jumping = ClickGUI.ownsMovementInput() ? KeyUtil.isPhysicalKeyPressed(mc, mc.options.keyJump) : mc.options.keyJump.isDown();
+        boolean tower = jumping && movementDirection().horizontalDistanceSqr() < 1.0E-6;
         return airTicks <= straightTicks.getValue() && groundTicks >= jumpWait && !(tower && aimOnTower.isEnabled());
     }
 
     public static boolean controlsJump() {
         Scaffold module = ModuleManager.getInstance().getModule(Scaffold.class);
         return module != null && module.isEnabled() && module.operating && module.telly.isEnabled()
-                && mc.player != null && mc.level != null && mc.screen == null;
+                && mc.player != null && mc.level != null && (mc.screen == null || ClickGUI.ownsMovementInput());
     }
 
     public static void afterJump(LivingEntity entity) {
@@ -442,8 +444,11 @@ public class Scaffold extends Module {
     }
 
     private Vec3 movementDirection() {
-        int forward = (mc.options.keyUp.isDown() ? 1 : 0) - (mc.options.keyDown.isDown() ? 1 : 0);
-        int sideways = (mc.options.keyLeft.isDown() ? 1 : 0) - (mc.options.keyRight.isDown() ? 1 : 0);
+        Input keys = ClickGUI.ownsMovementInput() ? ClickGUI.movementInput(mc.player.input) : null;
+        int forward = keys != null ? (keys.forward() ? 1 : 0) - (keys.backward() ? 1 : 0)
+                : (mc.options.keyUp.isDown() ? 1 : 0) - (mc.options.keyDown.isDown() ? 1 : 0);
+        int sideways = keys != null ? (keys.left() ? 1 : 0) - (keys.right() ? 1 : 0)
+                : (mc.options.keyLeft.isDown() ? 1 : 0) - (mc.options.keyRight.isDown() ? 1 : 0);
         if (forward == 0 && sideways == 0) return mc.player.getDeltaMovement().multiply(1, 0, 1);
         double yaw = Math.toRadians(mc.player.getYRot());
         return new Vec3(sideways * Math.cos(yaw) - forward * Math.sin(yaw), 0,
@@ -487,7 +492,7 @@ public class Scaffold extends Module {
         Input keys = input.keyPresses;
         Scaffold module = ModuleManager.getInstance().getModule(Scaffold.class);
         if (module == null || !module.isEnabled() || !module.operating
-                || mc.player == null || input != mc.player.input || mc.screen != null
+                || mc.player == null || input != mc.player.input || mc.screen != null && !ClickGUI.ownsMovementInput()
                 || mc.player != module.session || mc.level != module.sessionLevel) {
             return keys;
         }

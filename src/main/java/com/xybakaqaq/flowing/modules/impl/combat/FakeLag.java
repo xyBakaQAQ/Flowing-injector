@@ -1,5 +1,7 @@
 package com.xybakaqaq.flowing.modules.impl.combat;
 
+import com.xybakaqaq.flowing.modules.impl.player.Blink;
+
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
@@ -164,6 +166,16 @@ public final class FakeLag extends Module {
         return module != null && module.isEnabled() && module.interceptPacket(packet, listener, flush);
     }
 
+    /** Drain pending gameplay before a second sender takes ownership. */
+    public static void flushGameplay() {
+        if (!mc.isSameThread()) return;
+        FakeLag module = ModuleManager.getInstance().getModule(FakeLag.class);
+        if (module == null || !module.isEnabled()) return;
+        synchronized (module.queueLock) {
+            if (module.synchronizeSession()) module.flushQueue(false);
+        }
+    }
+
     /** Asynchronous barriers drain the cached connection without reading player/world state. */
     public static boolean interceptAsync(Connection source, Packet<?> packet, ChannelFutureListener listener, boolean flush) {
         if (isIndependentTraffic(packet)) return false;
@@ -268,7 +280,7 @@ public final class FakeLag extends Module {
     }
 
     private boolean canLag() {
-        return mc.screen == null && mc.player.isAlive() && !mc.player.isInWater()
+        return !Blink.takesMovement() && mc.screen == null && mc.player.isAlive() && !mc.player.isInWater()
                 && !InvMove.shouldDisableSprint()
                 && !(mc.player.isUsingItem() && mc.player.getUseItem().has(DataComponents.CONSUMABLE));
     }

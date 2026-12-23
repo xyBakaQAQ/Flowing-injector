@@ -15,6 +15,11 @@ public class MinecraftPatch {
             callback = "prop:flowing.callback.fucker.continueAttack", returnValue = "")
     public static void continueAttackHook() {}
 
+    @Inject(method = "startUseItem", desc = "()V",
+            field = "net/minecraft/client/Minecraft.hitResult:Lnet/minecraft/world/phys/HitResult;",
+            callback = "prop-value:flowing.callback.ghosthand.useHit", returnValue = "")
+    public static void ghostHandUseHit() {}
+
     /** Keep native glow detection while allowing ESP to add render-only outlines. */
     @Inject(method = "shouldEntityAppearGlowing", desc = "(Lnet/minecraft/world/entity/Entity;)Z",
             invoke = "net/minecraft/world/entity/Entity.isCurrentlyGlowing()Z",

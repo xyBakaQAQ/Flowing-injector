@@ -25,8 +25,10 @@ import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
 import com.xybakaqaq.flowing.modules.impl.movement.SafeWalk;
 import com.xybakaqaq.flowing.modules.impl.movement.Speed;
 import com.xybakaqaq.flowing.modules.impl.movement.Sprint;
+import com.xybakaqaq.flowing.modules.impl.movement.TargetStrafe;
 import com.xybakaqaq.flowing.modules.impl.player.AutoPlace;
 import com.xybakaqaq.flowing.modules.impl.player.AutoTool;
+import com.xybakaqaq.flowing.modules.impl.player.Blink;
 import com.xybakaqaq.flowing.modules.impl.player.BlockIn;
 import com.xybakaqaq.flowing.modules.impl.player.Eagle;
 import com.xybakaqaq.flowing.modules.impl.player.Fucker;
@@ -34,6 +36,7 @@ import com.xybakaqaq.flowing.modules.impl.player.FastPlace;
 import com.xybakaqaq.flowing.modules.impl.player.GhostHand;
 import com.xybakaqaq.flowing.modules.impl.player.InventoryHelper;
 import com.xybakaqaq.flowing.modules.impl.player.NoRotateSet;
+import com.xybakaqaq.flowing.modules.impl.player.PacketMine;
 import com.xybakaqaq.flowing.modules.impl.player.AntiFireballs;
 import com.xybakaqaq.flowing.modules.impl.player.Scaffold;
 import com.xybakaqaq.flowing.modules.impl.render.Animation;
@@ -65,6 +68,7 @@ public class ModuleManager {
     private ModuleManager() {
         register(new Sprint());
         register(new Speed());
+        register(new TargetStrafe());
         register(new FullBright());
         register(new HUD());
         register(new ClickGUI());
@@ -90,12 +94,14 @@ public class ModuleManager {
         register(new InvMove());
         register(new SafeWalk());
         register(new Scaffold());
+        register(new Blink());
         register(new AutoPlace());
         register(new FastPlace());
         register(new GhostHand());
         register(new AutoTool());
         register(new BlockIn());
         register(new Fucker());
+        register(new PacketMine());
         register(new Eagle());
         register(new InventoryHelper());
         register(new NoRotateSet());
@@ -105,6 +111,10 @@ public class ModuleManager {
         register(new Nickname());
         register(new EaseCation());
         register(new Debug());
+        // Resolve mining/cover targets before KillAura can reserve the attack and rotation.
+        Module aura = getModule(KillAura.class);
+        preTickModules.remove(aura);
+        preTickModules.add(preTickModules.indexOf(getModule(Fucker.class)) + 1, aura);
         modulesByCategory.replaceAll((category, group) -> List.copyOf(group));
     }
 

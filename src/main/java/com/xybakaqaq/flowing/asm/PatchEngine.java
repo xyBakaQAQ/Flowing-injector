@@ -134,12 +134,14 @@ public final class PatchEngine {
             }
             return;
         }
-        if (hook.callback().startsWith("prop-argument:")) {
+        boolean allArguments = hook.callback().startsWith("prop-argument-all:");
+        if (allArguments || hook.callback().startsWith("prop-argument:")) {
             if (hook.at() != Inject.At.HEAD || !hook.invoke().isEmpty() || !hook.field().isEmpty()) {
                 throw new IllegalStateException("Argument callback requires a method head target");
             }
             method.instructions.insert(RuntimePatchEngine.propertyArgumentCallback(method,
-                    hook.callback().substring("prop-argument:".length()), hook.callbackArg()));
+                    hook.callback().substring(allArguments ? "prop-argument-all:".length() : "prop-argument:".length()),
+                    hook.callbackArg(), allArguments));
             return;
         }
         if (hook.callback().startsWith("prop-value:") || hook.callback().startsWith("prop-field:")

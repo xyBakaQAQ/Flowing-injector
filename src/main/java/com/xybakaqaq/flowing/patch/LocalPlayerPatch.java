@@ -7,6 +7,10 @@ import com.xybakaqaq.flowing.asm.annotation.Patch;
 @Patch("net.minecraft.client.player.LocalPlayer")
 public class LocalPlayerPatch {
 
+    @Inject(method = "move", desc = "(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V",
+            callback = "prop-argument-all:flowing.callback.targetstrafe.move", callbackArg = 1, returnValue = "")
+    public static void targetStrafeMoveHook() {}
+
     @Inject(method = "sendPosition", desc = "()V",
             field = "net/minecraft/client/player/LocalPlayer.yRotLast:F",
             callback = "prop-field:flowing.callback.rotation.sentYaw", returnValue = "")

@@ -1,6 +1,7 @@
 package com.xybakaqaq.flowing.modules.impl.misc;
 
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -9,6 +10,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -17,16 +19,17 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.nio.charset.StandardCharsets;
+import java.io.IOException;
 
-import com.mojang.authlib.GameProfile;
-import com.mojang.authlib.properties.Property;
+import com.mojang.blaze3d.platform.NativeImage;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.multiplayer.PlayerInfo;
-import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.resources.PlayerSkin;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.network.chat.FormattedText;
 import net.minecraft.network.chat.Style;
 import net.minecraft.util.FormattedCharSequence;
@@ -38,6 +41,7 @@ import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.StringSetting;
+import com.xybakaqaq.flowing.utils.system.FileLogger;
 
 /** Replaces only the local player's displayed name; the game profile stays untouched. */
 public final class Nickname extends Module {
@@ -79,7 +83,15 @@ public final class Nickname extends Module {
     /** Installs all display callbacks owned by this module. */
     public void installHooks() {
         names.install();
-        skins.install();
+    }
+
+    public PlayerSkin skin(UUID playerId, PlayerSkin original) {
+        return skins.displaySkin(playerId, original);
+    }
+
+    public boolean hasSkinOverride() {
+        SkinResolver.SkinOverride skin = skins.override;
+        return skin != null && skins.matchesCurrent(mc, skin.id, skin.player);
     }
 
     /** Drops cached results and invalidates pending skin lookups during client rollback. */
@@ -456,34 +468,27 @@ public final class Nickname extends Module {
     /** Loads the nickname account's skin asynchronously and changes only the local display. */
     private static final class SkinResolver {
         private static final HttpClient HTTP = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(5)).build();
+                .connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NORMAL)
+                .version(HttpClient.Version.HTTP_1_1).build();
+        private static final PlayerSkin STEVE = new PlayerSkin(ResourceLocation.withDefaultNamespace(
+                "textures/entity/player/wide/steve.png"), null, null, null, PlayerSkin.Model.WIDE, true);
         private static final long DEBOUNCE_NANOS = 750_000_000L;
         private static final int CACHE_SIZE = 32;
+        private static final int MAX_ATTEMPTS = 3;
         private final Nickname module;
         // These request fields are updated on the game thread; render readers use the immutable snapshot.
-        private final Map<String, CompletableFuture<Optional<PlayerSkin>>> requests = new LinkedHashMap<>();
+        private final Map<String, CompletableFuture<PlayerSkin>> requests = new LinkedHashMap<>();
         private final AtomicLong generation = new AtomicLong();
         private String candidateId = "";
         private LocalPlayer candidatePlayer;
         private long changedAt;
+        private long retryAt;
+        private int attempts;
         private boolean requested;
         private volatile SkinOverride override;
 
         SkinResolver(Nickname module) {
             this.module = Objects.requireNonNull(module);
-        }
-
-        void install() {
-            System.getProperties().put("flowing.callback.nickname.playerSkin", (Function<Object, Object>) value -> {
-                Object[] arguments = (Object[]) value;
-                AbstractClientPlayer player = (AbstractClientPlayer) arguments[0];
-                return displaySkin(player.getUUID(), (PlayerSkin) arguments[1]);
-            });
-            System.getProperties().put("flowing.callback.nickname.tabSkin", (Function<Object, Object>) value -> {
-                Object[] arguments = (Object[]) value;
-                PlayerInfo info = (PlayerInfo) arguments[0];
-                return displaySkin(info.getProfile().getId(), (PlayerSkin) arguments[1]);
-            });
         }
 
         /** Settings invalidate the visible result immediately, then allow the edited ID to settle. */
@@ -499,27 +504,30 @@ public final class Nickname extends Module {
         void tick() {
             Minecraft mc = Minecraft.getInstance();
             updateCandidate(mc, false);
-            if (candidateId.isEmpty() || requested || System.nanoTime() - changedAt < DEBOUNCE_NANOS) return;
+            long now = System.nanoTime();
+            if (candidateId.isEmpty() || requested || now - changedAt < DEBOUNCE_NANOS || now < retryAt) return;
             requested = true;
+            int attempt = ++attempts;
             String id = candidateId;
             LocalPlayer player = candidatePlayer;
             long token = generation.get();
-            CompletableFuture<Optional<PlayerSkin>> request = requests.get(id);
-            if (request == null) {
-                if (requests.size() >= CACHE_SIZE) requests.remove(requests.keySet().iterator().next());
-                request = load(mc, id);
-                requests.put(id, request);
-            }
-            CompletableFuture<Optional<PlayerSkin>> activeRequest = request;
+            CompletableFuture<PlayerSkin> activeRequest = requests.get(id);
+            if (activeRequest == null) activeRequest = request(mc, id);
+            CompletableFuture<PlayerSkin> request = activeRequest;
             activeRequest.whenComplete((skin, failure) -> mc.execute(() -> {
-                if (failure != null || skin == null || skin.isEmpty()) {
-                    // A settled candidate still has requested=true, so this never retries each tick.
-                    // A deliberate setting edit or off/on toggle can try a transient failure again.
-                    requests.remove(id, activeRequest);
-                }
+                if (failure != null) requests.remove(id, request);
                 if (generation.get() != token || !matchesCurrent(mc, id, player)) return;
-                override = failure == null && skin != null && skin.isPresent()
-                        ? new SkinOverride(id, player, skin.get()) : null;
+                override = failure == null && skin != null ? new SkinOverride(id, player, skin) : null;
+                if (failure != null) {
+                    Throwable reason = failure;
+                    while (reason instanceof CompletionException && reason.getCause() != null) reason = reason.getCause();
+                    FileLogger.INSTANCE.warn("Nickname skin lookup failed for {} (attempt {}/{}): {}",
+                            id, attempt, MAX_ATTEMPTS, reason.toString());
+                    if (attempt < MAX_ATTEMPTS) {
+                        retryAt = System.nanoTime() + attempt * 10_000_000_000L;
+                        requested = false;
+                    }
+                }
             }));
         }
 
@@ -530,7 +538,11 @@ public final class Nickname extends Module {
             candidateId = "";
             candidatePlayer = null;
             requested = false;
+            retryAt = 0;
+            attempts = 0;
+            var oldRequests = List.copyOf(requests.entrySet());
             requests.clear();
+            oldRequests.forEach(entry -> release(entry.getValue()));
         }
 
         private void updateCandidate(Minecraft mc, boolean settingsChanged) {
@@ -541,6 +553,8 @@ public final class Nickname extends Module {
             candidateId = id;
             candidatePlayer = player;
             changedAt = System.nanoTime();
+            retryAt = 0;
+            attempts = 0;
             requested = false;
             override = null;
         }
@@ -561,54 +575,154 @@ public final class Nickname extends Module {
             return !id.isEmpty() && id.equals(currentId(mc)) && player != null && mc.player == player;
         }
 
-        private static CompletableFuture<Optional<PlayerSkin>> load(Minecraft mc, String id) {
-            try {
-                // Query the online account directly, independently of the current server's offline profile cache.
-                return json("https://api.minecraftservices.com/minecraft/profile/lookup/name/" + id)
-                        .thenCompose(account -> {
-                            String uuid = account.get("id").getAsString();
-                            if (!uuid.matches("[0-9a-fA-F]{32}")) throw new IllegalArgumentException("Invalid Mojang UUID");
-                            return json("https://sessionserver.mojang.com/session/minecraft/profile/" + uuid + "?unsigned=false");
-                        }).thenApply(SkinResolver::onlineProfile).thenComposeAsync(profile -> {
-                    if (profile.isEmpty() || !hasTextures(profile.get())) {
-                        return CompletableFuture.<Optional<PlayerSkin>>completedFuture(Optional.empty());
-                    }
-                    return mc.getSkinManager().getOrLoad(profile.get());
-                }, mc).exceptionally(failure -> Optional.empty());
-            } catch (RuntimeException failure) {
-                return CompletableFuture.completedFuture(Optional.empty());
+        private CompletableFuture<PlayerSkin> request(Minecraft mc, String id) {
+            if (requests.size() >= CACHE_SIZE) {
+                String first = requests.keySet().iterator().next();
+                release(requests.remove(first));
             }
+            CompletableFuture<PlayerSkin> result = new CompletableFuture<>();
+            requests.put(id, result);
+            load(id, false).exceptionallyCompose(failure -> load(id, true))
+                    .whenComplete((download, failure) -> mc.execute(() -> {
+                        // Evicted requests and rolled-back clients must never register a late texture.
+                        if (requests.get(id) != result) { result.cancel(false); return; }
+                        if (failure != null) { result.completeExceptionally(failure); return; }
+                        try {
+                            PlayerSkin skin = register(mc, id, download);
+                            result.complete(skin);
+                            FileLogger.INSTANCE.info("Nickname skin loaded for {} via {}", id, download.source);
+                        } catch (IOException | RuntimeException failureToRegister) {
+                            result.completeExceptionally(failureToRegister);
+                        }
+                    }));
+            return result;
+        }
+
+        private static CompletableFuture<DownloadedSkin> load(String id, boolean backup) {
+            String lookup = backup ? "https://api.minetools.eu/uuid/" :
+                    "https://api.minecraftservices.com/minecraft/profile/lookup/name/";
+            return json(lookup + id).thenCompose(account -> {
+                String uuid = uuid(account.get("id").getAsString());
+                if (!id.equalsIgnoreCase(account.get("name").getAsString()))
+                    throw new IllegalArgumentException("Skin account name mismatch");
+                String profileUrl = backup ? "https://api.minetools.eu/profile/" + uuid
+                        : "https://sessionserver.mojang.com/session/minecraft/profile/" + uuid + "?unsigned=false";
+                return json(profileUrl).thenApply(profile -> texture(backup ? profile.getAsJsonObject("raw") : profile, uuid));
+            }).thenCompose(texture -> {
+                String source = backup ? "MineTools" : "Mojang";
+                if (texture.url == null)
+                    return CompletableFuture.completedFuture(new DownloadedSkin(null, texture.model, null, source));
+                return bytes(texture.url).thenApply(png -> new DownloadedSkin(texture.url, texture.model, png, source));
+            });
+        }
+
+        private static String uuid(String value) {
+            String id = value.replace("-", "");
+            if (!id.matches("[0-9a-fA-F]{32}")) throw new IllegalArgumentException("Invalid skin account UUID");
+            return id;
         }
 
         private static CompletableFuture<JsonObject> json(String url) {
             HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(8))
                     .header("Accept", "application/json").header("User-Agent", "Flowing/1.21.8").GET().build();
             return HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenApply(response -> {
-                if (response.statusCode() != 200) throw new IllegalStateException("Mojang lookup HTTP " + response.statusCode());
+                if (response.statusCode() != 200) throw new IllegalStateException(
+                        "Skin lookup HTTP " + response.statusCode() + " from " + request.uri().getHost());
+                if (response.body().length() > 1_048_576) throw new IllegalArgumentException("Skin profile response too large");
                 return JsonParser.parseString(response.body()).getAsJsonObject();
             });
         }
 
-        private static Optional<GameProfile> onlineProfile(JsonObject response) {
-            String id = response.get("id").getAsString();
-            if (!id.matches("[0-9a-fA-F]{32}")) return Optional.empty();
-            UUID uuid = UUID.fromString(id.substring(0, 8) + "-" + id.substring(8, 12) + "-"
-                    + id.substring(12, 16) + "-" + id.substring(16, 20) + "-" + id.substring(20));
-            GameProfile profile = new GameProfile(uuid, response.get("name").getAsString());
-            for (var entry : response.getAsJsonArray("properties")) {
-                JsonObject property = entry.getAsJsonObject();
-                if ("textures".equals(property.get("name").getAsString()) && property.has("signature")) {
-                    profile.getProperties().put("textures", new Property("textures",
-                            property.get("value").getAsString(), property.get("signature").getAsString()));
-                }
-            }
-            return hasTextures(profile) ? Optional.of(profile) : Optional.empty();
+        private static CompletableFuture<byte[]> bytes(String url) {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12))
+                    .header("User-Agent", "Flowing/1.21.8").GET().build();
+            return HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray()).thenApply(response -> {
+                if (response.statusCode() != 200) throw new IllegalStateException("Skin texture HTTP " + response.statusCode());
+                byte[] png = response.body();
+                if (png.length < 24 || png.length > 1_048_576) throw new IllegalArgumentException("Invalid skin image size");
+                return png;
+            });
         }
 
-        private static boolean hasTextures(GameProfile profile) {
-            // Invalid names can produce vanilla offline fallback profiles. They must not replace
-            // the real skin with an unrelated default texture when online lookup fails.
-            return profile.getProperties().containsKey("textures");
+        private static Texture texture(JsonObject response, String expectedId) {
+            if (response == null || !expectedId.equalsIgnoreCase(uuid(response.get("id").getAsString())))
+                throw new IllegalArgumentException("Skin profile UUID mismatch");
+            for (var entry : response.getAsJsonArray("properties")) {
+                JsonObject property = entry.getAsJsonObject();
+                if (!"textures".equals(property.get("name").getAsString())) continue;
+                JsonObject payload = JsonParser.parseString(new String(Base64.getDecoder().decode(
+                        property.get("value").getAsString()), StandardCharsets.UTF_8)).getAsJsonObject();
+                if (payload.has("profileId") && !expectedId.equalsIgnoreCase(uuid(payload.get("profileId").getAsString())))
+                    throw new IllegalArgumentException("Skin texture UUID mismatch");
+                JsonObject textures = payload.getAsJsonObject("textures");
+                if (textures == null || !textures.has("SKIN")) return new Texture(null, PlayerSkin.Model.WIDE);
+                JsonObject skin = textures.getAsJsonObject("SKIN");
+                URI uri = URI.create(skin.get("url").getAsString());
+                if (!"textures.minecraft.net".equalsIgnoreCase(uri.getHost())
+                        || !uri.getPath().matches("/texture/[0-9a-fA-F]{32,64}"))
+                    throw new IllegalArgumentException("Unexpected skin texture URL");
+                JsonObject metadata = skin.getAsJsonObject("metadata");
+                PlayerSkin.Model model = metadata != null && metadata.has("model")
+                        && "slim".equals(metadata.get("model").getAsString()) ? PlayerSkin.Model.SLIM : PlayerSkin.Model.WIDE;
+                return new Texture("https://textures.minecraft.net" + uri.getPath(), model);
+            }
+            throw new IllegalArgumentException("Skin profile has no textures property");
+        }
+
+        private static PlayerSkin register(Minecraft mc, String id, DownloadedSkin download) throws IOException {
+            if (download.png == null) return STEVE;
+            // This local-only path avoids EC/authlib skin substitution and unrelated cape download failures.
+            NativeImage image = normalize(NativeImage.read(download.png));
+            ResourceLocation location = ResourceLocation.fromNamespaceAndPath("flowing", "nickname/" + id);
+            DynamicTexture texture = null;
+            try {
+                texture = new DynamicTexture(() -> "Nickname " + id, image);
+                mc.getTextureManager().register(location, texture);
+            } catch (RuntimeException failure) {
+                if (texture == null) image.close(); else texture.close();
+                throw failure;
+            }
+            return new PlayerSkin(location, download.url, null, null, download.model, false);
+        }
+
+        /** The same 64x32 conversion and opaque base layers used by vanilla's skin downloader. */
+        private static NativeImage normalize(NativeImage image) {
+            int height = image.getHeight();
+            if (image.getWidth() != 64 || height != 32 && height != 64) {
+                image.close();
+                throw new IllegalArgumentException("Expected a 64x32 or 64x64 Java skin");
+            }
+            if (height == 32) {
+                NativeImage converted = new NativeImage(64, 64, true);
+                converted.copyFrom(image);
+                image.close();
+                image = converted;
+                image.fillRect(0, 32, 64, 32, 0);
+                int[][] copies = {{4,16,16,32,4,4}, {8,16,16,32,4,4}, {0,20,24,32,4,12},
+                        {4,20,16,32,4,12}, {8,20,8,32,4,12}, {12,20,16,32,4,12},
+                        {44,16,-8,32,4,4}, {48,16,-8,32,4,4}, {40,20,0,32,4,12},
+                        {44,20,-8,32,4,12}, {48,20,-16,32,4,12}, {52,20,-8,32,4,12}};
+                for (int[] copy : copies)
+                    image.copyRect(copy[0], copy[1], copy[2], copy[3], copy[4], copy[5], true, false);
+                boolean opaque = true;
+                for (int x = 32; x < 64; x++) for (int y = 0; y < 32; y++)
+                    if ((image.getPixel(x, y) >>> 24) < 128) opaque = false;
+                if (opaque) for (int x = 32; x < 64; x++) for (int y = 0; y < 32; y++)
+                    image.setPixel(x, y, image.getPixel(x, y) & 0xFFFFFF);
+            }
+            for (int[] area : new int[][]{{0,0,32,16}, {0,16,64,32}, {16,48,48,64}})
+                for (int x = area[0]; x < area[2]; x++) for (int y = area[1]; y < area[3]; y++)
+                    image.setPixel(x, y, image.getPixel(x, y) | 0xFF000000);
+            return image;
+        }
+
+        private static void release(CompletableFuture<PlayerSkin> request) {
+            if (!request.isDone()) { request.cancel(false); return; }
+            if (request.isCompletedExceptionally()) return;
+            PlayerSkin skin = request.getNow(null);
+            if (skin != null && "flowing".equals(skin.texture().getNamespace())
+                    && skin.texture().getPath().startsWith("nickname/"))
+                Minecraft.getInstance().getTextureManager().release(skin.texture());
         }
 
         private PlayerSkin displaySkin(UUID playerId, PlayerSkin original) {
@@ -618,9 +732,11 @@ public final class Nickname extends Module {
             PlayerSkin skin = current.skin;
             if (original.texture().equals(skin.texture()) && original.model() == skin.model()) return original;
             return new PlayerSkin(skin.texture(), skin.textureUrl(), original.capeTexture(), original.elytraTexture(),
-                    skin.model(), original.secure());
+                    skin.model(), skin.secure());
         }
 
+        private record Texture(String url, PlayerSkin.Model model) {}
+        private record DownloadedSkin(String url, PlayerSkin.Model model, byte[] png, String source) {}
         private record SkinOverride(String id, LocalPlayer player, PlayerSkin skin) {}
     }
 }

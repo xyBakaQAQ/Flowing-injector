@@ -1,7 +1,11 @@
 package com.xybakaqaq.flowing.events;
 
 import java.util.function.Function;
+import java.util.UUID;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.PlayerInfo;
+import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.client.resources.PlayerSkin;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
 import net.neoforged.neoforge.common.NeoForge;
 
@@ -41,7 +45,19 @@ public final class EventManager {
         EaseCation easeCation = ModuleManager.getInstance().getModule(EaseCation.class);
         System.getProperties().put("flowing.callback.easecation.renderer", (Function<Object, Object>) value -> {
             Object[] arguments = (Object[]) value;
-            return easeCation.renderer((EntityRenderDispatcher) arguments[0], arguments[1], arguments[2]);
+            return easeCation.renderer((EntityRenderDispatcher) arguments[0], arguments[1], arguments[2],
+                    nickname.hasSkinOverride());
+        });
+        System.getProperties().put("flowing.callback.easecation.baseSkin", (Function<Object, Object>) value -> {
+            Object[] arguments = (Object[]) value;
+            return easeCation.baseSkin((PlayerInfo) arguments[0], (PlayerSkin) arguments[1]);
+        });
+        System.getProperties().put("flowing.callback.player.skin", (Function<Object, Object>) value -> {
+            Object[] arguments = (Object[]) value;
+            UUID uuid = arguments[0] instanceof PlayerInfo info ? info.getProfile().getId()
+                    : ((AbstractClientPlayer) arguments[0]).getUUID();
+            PlayerSkin original = (PlayerSkin) arguments[1];
+            return nickname.skin(uuid, easeCation.skin(uuid, original));
         });
         System.getProperties().put("flowing.callback.fastplace.delay", (Function<Object, Object>) value -> {
             Object[] arguments = (Object[]) value;

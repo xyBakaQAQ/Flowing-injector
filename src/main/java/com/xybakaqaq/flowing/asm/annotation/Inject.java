@@ -56,6 +56,7 @@ public @interface Inject {
      * observes without cancelling the method.
      * "prop-argument:key" replaces {@link #callbackArg} at the method head,
      * passing Object[]{targetReceiver, originalArgument} to a JDK Function.
+     * "prop-argument-all:key" also appends the original method arguments.
      * "prop-result:key" wraps each return value at RETURN, passing
      * Object[]{targetReceiver, originalResult, methodArguments...} to a JDK Function.
      * Empty = callback mode off.

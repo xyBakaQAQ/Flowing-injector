@@ -14,7 +14,7 @@ public final class RuntimePatchEngine {
     private RuntimePatchEngine() {}
 
     /** Replace one argument through a JDK callback without changing the target's schema. */
-    public static InsnList propertyArgumentCallback(MethodNode method, String key, int argument) {
+    public static InsnList propertyArgumentCallback(MethodNode method, String key, int argument, boolean includeArguments) {
         Type[] arguments = Type.getArgumentTypes(method.desc);
         if (argument < 0 || argument >= arguments.length) {
             throw new IllegalArgumentException("Invalid callback argument: " + argument + " for " + method.name);
@@ -24,7 +24,7 @@ public final class RuntimePatchEngine {
         Type type = arguments[argument];
         InsnList code = new InsnList();
         code.add(new VarInsnNode(type.getOpcode(Opcodes.ILOAD), local));
-        code.add(propertyValueCallback(method, key, type));
+        code.add(propertyValueCallback(method, key, type, -1, includeArguments));
         code.add(new VarInsnNode(type.getOpcode(Opcodes.ISTORE), local));
         return code;
     }

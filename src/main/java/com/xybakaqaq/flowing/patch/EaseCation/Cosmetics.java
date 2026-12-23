@@ -35,9 +35,13 @@ import net.minecraft.resources.ResourceLocation;
 /** Optional EC renderer bridge. All borrowed models/textures remain owned by ViaBedrock. */
 public final class Cosmetics {
     private static final String VBU = "org.oryxel.viabedrockutility.";
+    private static final PlayerSkin STEVE = new PlayerSkin(ResourceLocation.withDefaultNamespace(
+            "textures/entity/player/wide/steve.png"), null, null, null, PlayerSkin.Model.WIDE, true);
     private final Minecraft mc = Minecraft.getInstance();
     private final Map<String, Asset> packAssets = new LinkedHashMap<>();
     private final Map<UUID, SkinAsset> skinAssets = new HashMap<>();
+    private final Map<UUID, PlayerSkin> vanillaSkins = new HashMap<>();
+    private ClientLevel skinLevel;
     private final Map<String, Asset> assets = new LinkedHashMap<>();
     private final Set<String> reported = new HashSet<>();
     private Bindings bindings;
@@ -90,30 +94,49 @@ public final class Cosmetics {
     }
 
     public Object renderer(EntityRenderDispatcher dispatcher, Object original, Object subject,
-                           boolean showOthers, String choice) {
+                           boolean hideOthers, String choice, boolean nicknameSkin) {
         if (mc.player == null || mc.level == null) return original;
         boolean self;
         PlayerSkin.Model skin;
         if (subject instanceof AbstractClientPlayer player) {
             self = player == mc.player;
-            if ((self && "Off".equals(choice)) || (!self && showOthers)) return original;
+            if ((self && "Off".equals(choice) && !nicknameSkin) || (!self && !hideOthers)) return original;
             skin = player.getSkin().model();
         } else if (subject instanceof PlayerRenderState state) {
             self = state.id == mc.player.getId();
-            if ((self && "Off".equals(choice)) || (!self && showOthers)) return original;
+            if ((self && "Off".equals(choice) && !nicknameSkin) || (!self && !hideOthers)) return original;
+            if (!self) {
+                var entity = mc.level.getEntity(state.id);
+                state.skin = entity instanceof AbstractClientPlayer player ? skin(player.getUUID(), state.skin) : STEVE;
+            }
             skin = state.skin == null ? PlayerSkin.Model.WIDE : state.skin.model();
         } else {
             return original;
         }
-        if (self) {
+        if (self && !"Off".equals(choice)) {
             tick(choice);
             return localRenderer == null ? original : localRenderer;
         }
-        // Keep the player's body and equipment visible; only bypass EC's custom player model.
-        if (original == null || !original.getClass().getName().startsWith(VBU)) return original;
+        // Both dispatcher stages must use the base model, even when EC installed another renderer class.
         EntityRenderer<?, ?> vanilla = dispatcher.getSkinMap().get(skin);
         if (vanilla == null) vanilla = dispatcher.getSkinMap().get(PlayerSkin.Model.WIDE);
         return vanilla == null ? original : vanilla;
+    }
+
+    /** Captured before EC substitutes costume textures in PlayerInfo.getSkin(). */
+    public void rememberSkin(UUID uuid, PlayerSkin skin) {
+        if (skinLevel != mc.level) {
+            vanillaSkins.clear();
+            skinLevel = mc.level;
+        }
+        if (mc.player != null && !uuid.equals(mc.player.getUUID())) {
+            vanillaSkins.put(uuid, skin.textureUrl() == null ? STEVE : skin);
+        }
+    }
+
+    public PlayerSkin skin(UUID uuid, PlayerSkin original) {
+        if (mc.player == null || mc.level == null || uuid.equals(mc.player.getUUID())) return original;
+        return skinLevel == mc.level ? vanillaSkins.getOrDefault(uuid, STEVE) : STEVE;
     }
 
     private void refresh() {
@@ -126,6 +149,8 @@ public final class Cosmetics {
         long now = System.nanoTime();
         if (now < nextScan) return;
         nextScan = now + 1_000_000_000L;
+        if (mc.getConnection() != null)
+            vanillaSkins.keySet().removeIf(uuid -> mc.getConnection().getPlayerInfo(uuid) == null);
         try {
             Object utility = bindings.instance.invoke(null);
             if (utility == null) return;
@@ -332,6 +357,8 @@ public final class Cosmetics {
         assets.clear();
         packAssets.clear();
         skinAssets.clear();
+        vanillaSkins.clear();
+        skinLevel = null;
     }
 
     private void report(String context, Throwable failure) {

@@ -18,6 +18,9 @@ import com.xybakaqaq.flowing.modules.impl.player.NoRotateSet;
 import com.xybakaqaq.flowing.modules.impl.player.Fucker;
 import com.xybakaqaq.flowing.modules.impl.player.Scaffold;
 import com.xybakaqaq.flowing.modules.impl.player.GhostHand;
+import com.xybakaqaq.flowing.modules.impl.player.Blink;
+import com.xybakaqaq.flowing.modules.impl.player.PacketMine;
+import com.xybakaqaq.flowing.modules.impl.movement.TargetStrafe;
 import com.xybakaqaq.flowing.modules.impl.render.ClickGUI;
 import com.xybakaqaq.flowing.modules.impl.render.FreeLook;
 import com.xybakaqaq.flowing.utils.combat.CombatTarget;
@@ -51,15 +54,19 @@ public final class RuntimeRotationHooks {
     private RuntimeRotationHooks() {}
 
     public static void install() {
+        bind("targetstrafe", "move", value -> {
+            Object[] arguments = (Object[]) value;
+            return TargetStrafe.move((LocalPlayer) arguments[0], (net.minecraft.world.entity.MoverType) arguments[2],
+                    (Vec3) arguments[1]);
+        });
         bind("speed", "jumpPower", value -> {
             Object[] arguments = (Object[]) value;
             return Speed.jumpPower((LivingEntity) arguments[0], ((Number) arguments[1]).floatValue());
         });
         bind("speed", "tickLength", value -> Speed.tickLength(((Number) ((Object[]) value)[1]).floatValue()));
-        bind("ghosthand", "pick", value -> {
+        bind("ghosthand", "useHit", value -> {
             Object[] arguments = (Object[]) value;
-            return GhostHand.pick((net.minecraft.world.phys.HitResult) arguments[1], (Entity) arguments[2],
-                    ((Number) arguments[5]).floatValue());
+            return GhostHand.useHit((net.minecraft.world.phys.HitResult) arguments[1]);
         });
         bind("sprint", "forwardImpulse", value -> {
             Object[] arguments = (Object[]) value;
@@ -128,14 +135,16 @@ public final class RuntimeRotationHooks {
             return freeLook.usesCamera((Camera) arguments[0]) ? freeLook.getCameraPitch() : arguments[1];
         });
         bind("clickgui", "makeJump", value -> clearGuiInput((ClientInput) ((Object[]) value)[0]));
-        bind("fucker", "continueAttack", value -> Fucker.handleBreaking());
+        bind("fucker", "continueAttack", value -> Fucker.handleBreaking()
+                || PacketMine.suppressHeldAttack((Boolean) ((Object[]) value)[0]));
         bind("fucker", "afterGameModeTick", value -> {
             Minecraft mc = Minecraft.getInstance();
             // Container screens skip continueAttack; the held slot is synchronized here too.
-            if (((Object[]) value)[0] == mc.gameMode
-                    && mc.screen instanceof net.minecraft.client.gui.screens.inventory.AbstractContainerScreen<?>) {
+            if (((Object[]) value)[0] != mc.gameMode) return false;
+            if (mc.screen instanceof net.minecraft.client.gui.screens.inventory.AbstractContainerScreen<?>) {
                 Fucker.handleBreaking();
             }
+            PacketMine.afterGameModeTick();
             return false;
         });
         bind("rotation", "positionBefore", value -> {
@@ -143,6 +152,7 @@ public final class RuntimeRotationHooks {
             Minecraft mc = Minecraft.getInstance();
             // Packet handlers first enter on Netty, then re-enter on the game thread.
             if (mc.isSameThread() && arguments[0] == mc.getConnection()) {
+                Blink.onCorrection();
                 Fucker.observePositionBefore((ClientboundPlayerPositionPacket) arguments[1]);
                 NoRotateSet.beforeCorrection((Packet<?>) arguments[1]);
             }
@@ -198,6 +208,7 @@ public final class RuntimeRotationHooks {
             return false;
         });
         bind("net.minecraft.client.multiplayer.ClientPacketListener", "beforeWorldChange", value -> {
+            Blink.beforeWorldChange();
             FakeLag.beforeWorldChange();
             NoRotateSet.beforeWorldChange();
             return false;
@@ -308,6 +319,7 @@ public final class RuntimeRotationHooks {
         LocalPlayer player = Minecraft.getInstance().player;
         float viewYaw = saved != null && saved.active ? saved.yaw : player != null ? player.getYRot() : 0f;
         Input keys = Scaffold.stabilizeInput(input, viewYaw);
+        keys = TargetStrafe.correctInput(input, keys, viewYaw);
         input.keyPresses = keys;
         int forward = (keys.forward() ? 1 : 0) - (keys.backward() ? 1 : 0);
         int sideways = (keys.left() ? 1 : 0) - (keys.right() ? 1 : 0);

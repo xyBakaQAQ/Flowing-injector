@@ -23,6 +23,8 @@ import net.minecraft.world.phys.Vec3;
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.impl.movement.Sprint;
+import com.xybakaqaq.flowing.modules.impl.render.ClickGUI;
+import com.xybakaqaq.flowing.modules.impl.player.Fucker;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.NumberSetting;
@@ -122,8 +124,8 @@ public class KillAura extends Module {
 
     /** Returns the selected target while it still satisfies the current targeting settings. */
     public LivingEntity getCurrentTarget() {
-        if (!isEnabled() || mc.player == null || mc.level == null || mc.gameMode == null
-                || mc.screen != null || mc.player.isHandsBusy()
+        if (!isEnabled() || Fucker.hasPriority() || mc.player == null || mc.level == null || mc.gameMode == null
+                || mc.screen != null && !ClickGUI.ownsMovementInput() || mc.player.isHandsBusy()
                 || !(target instanceof LivingEntity living)
                 || living.level() != mc.level || mc.level.getEntity(living.getId()) != living) {
             return null;
@@ -139,7 +141,13 @@ public class KillAura extends Module {
 
     @Override
     public void onTick() {
-        if (mc.player == null || mc.level == null || mc.gameMode == null || mc.screen != null
+        if (Fucker.hasPriority()) {
+            clearState();
+            RotationManager.release(smoothing);
+            return;
+        }
+        if (mc.player == null || mc.level == null || mc.gameMode == null
+                || mc.screen != null && !ClickGUI.ownsMovementInput()
                 || mc.player.isHandsBusy()) {
             clearState();
             return;

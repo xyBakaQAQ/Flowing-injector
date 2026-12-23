@@ -17,6 +17,7 @@ import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
 import com.xybakaqaq.flowing.modules.impl.combat.FakeLag;
 import com.xybakaqaq.flowing.modules.impl.combat.Velocity;
 import com.xybakaqaq.flowing.modules.impl.player.BlockIn;
+import com.xybakaqaq.flowing.modules.impl.player.Blink;
 import com.xybakaqaq.flowing.utils.rotations.Rotation;
 import com.xybakaqaq.flowing.utils.rotations.RotationManager;
 
@@ -67,6 +68,13 @@ public final class PacketInterceptor {
         sendSilently(connection.getConnection(), packet, null, true);
     }
 
+    /** Drain pending movement/slot changes first, then send a time-sensitive block action. */
+    public static void sendMiningAction(ServerboundPlayerActionPacket packet) {
+        FakeLag.flushGameplay();
+        Blink.flushGameplay();
+        sendSilently(packet);
+    }
+
     /** Replay on the original connection with its original completion listener and flush flag. */
     public static void sendSilently(Connection source, Packet<?> packet, ChannelFutureListener listener, boolean flush) {
         boolean sending = SENDING.get();
@@ -98,7 +106,7 @@ public final class PacketInterceptor {
         // LocalPlayer's rotation hook covers both physics and sendPosition. Rewriting
         // yaw here would also affect unrelated movement/correction packets, and would
         // send silent yaw even if the physics hook failed to install.
-        if (FakeLag.intercept(outgoing, listener, flush)) return true;
+        if (Blink.intercept(outgoing, listener, flush) || FakeLag.intercept(outgoing, listener, flush)) return true;
         markSent(outgoing);
         return false;
     }

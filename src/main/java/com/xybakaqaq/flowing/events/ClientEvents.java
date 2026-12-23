@@ -20,10 +20,12 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.ContainerScreenEvent;
 import net.neoforged.neoforge.client.event.FrameGraphSetupEvent;
+import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.RenderBlockScreenEffectEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.client.event.RenderFrameEvent;
@@ -62,6 +64,7 @@ import com.xybakaqaq.flowing.modules.impl.movement.Speed;
 import com.xybakaqaq.flowing.modules.impl.player.Scaffold;
 import com.xybakaqaq.flowing.modules.impl.player.InventoryHelper;
 import com.xybakaqaq.flowing.modules.impl.player.Fucker;
+import com.xybakaqaq.flowing.modules.impl.player.PacketMine;
 import com.xybakaqaq.flowing.modules.impl.render.Animation;
 import com.xybakaqaq.flowing.modules.impl.render.BlockHighlight;
 import com.xybakaqaq.flowing.modules.impl.render.Camera;
@@ -151,6 +154,14 @@ public class ClientEvents {
     @SubscribeEvent
     public void onAttack(AttackEntityEvent event) {
         CombatTarget.onAttack(event.getTarget());
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onInteractionKey(InputEvent.InteractionKeyMappingTriggered event) {
+        if (event.isAttack() && PacketMine.onAttackClick()) {
+            event.setSwingHand(false);
+            event.setCanceled(true);
+        }
     }
 
     @SubscribeEvent
@@ -294,6 +305,7 @@ public class ClientEvents {
         Minecraft mc = Minecraft.getInstance();
         ChamsRenderer.render(event);
         Fucker.render(event);
+        PacketMine.render(event);
         BlockIn.render(event);
         RenderUtils.renderEsp(event);
 

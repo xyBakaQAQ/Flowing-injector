@@ -11,6 +11,7 @@ import java.util.Set;
 import org.lwjgl.glfw.GLFW;
 
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -67,10 +68,10 @@ public final class Fucker extends Module {
     private final BooleanSetting throughWalls = addSetting(new BooleanSetting("ThroughWalls", true));
     private final NumberSetting delay = addSetting(new NumberSetting("Delay", 0, 0, 20, 1));
     private final BooleanSetting autoTool = addSetting(new BooleanSetting("AutoTool", true));
+    private final BooleanSetting packetMine = addSetting(new BooleanSetting("PacketMine", false));
     private final BooleanSetting ignoreOpenInventory = addSetting(new BooleanSetting("IgnoreOpenInventory", true));
     private final BooleanSetting ignoreUsingItem = addSetting(new BooleanSetting("IgnoreUsingItem", true));
     private final BooleanSetting notDuringCombat = addSetting(new BooleanSetting("NotDuringCombat", false));
-    private final BooleanSetting prioritizeOverKillAura = addSetting(new BooleanSetting("PrioritizeOverKillAura", false));
 
     private final ModeSetting selfBed = addSetting(new ModeSetting("SelfBed", "Color",
             "None", "Color", "SpawnLocation", "Manual"));
@@ -87,9 +88,12 @@ public final class Fucker extends Module {
     private final BooleanSetting progress = addSetting(new BooleanSetting("Progress", true));
     private final ColorSetting color = addSetting(new ColorSetting("Color", 0xFFE36D77));
     private final RotationSmoothing smoothing;
+    private final PacketMining packetMining = new PacketMining();
 
     private LocalPlayer session;
     private ClientLevel sessionLevel;
+    private ClientPacketListener bedConnection;
+    private ClientLevel bedLevel;
     private Target target;
     private BlockPos miningPos;
     private BlockPos manualBed;
@@ -116,10 +120,10 @@ public final class Fucker extends Module {
 
     public Fucker() {
         super("Fucker", "Break nearby beds; Manual SelfBed: numpad + marks, numpad - clears", Category.PLAYER);
-        for (var setting : List.of(range, throughWalls, delay, autoTool)) {
+        for (var setting : List.of(range, throughWalls, delay, autoTool, packetMine)) {
             setting.inGroup("Breaking");
         }
-        for (var setting : List.of(ignoreOpenInventory, ignoreUsingItem, notDuringCombat, prioritizeOverKillAura)) {
+        for (var setting : List.of(ignoreOpenInventory, ignoreUsingItem, notDuringCombat)) {
             setting.inGroup("Conditions");
         }
         for (var setting : List.of(selfBed, armorSlot, looseColor, bedDistance)) setting.inGroup("Self Bed");
@@ -144,6 +148,7 @@ public final class Fucker extends Module {
         resetSession();
         session = mc.player;
         sessionLevel = mc.level;
+        synchronizeBedWorld();
     }
 
     @Override
@@ -156,6 +161,7 @@ public final class Fucker extends Module {
     @Override
     public void onTick() {
         synchronizeSession();
+        synchronizeBedWorld();
         synchronizeSelfBedMode();
         ticks++;
         updateManualBed();
@@ -168,17 +174,19 @@ public final class Fucker extends Module {
             clearTarget();
             return;
         }
+        PacketMine.yieldToFucker();
         if (target == null || !target.pos.equals(next.pos)) {
             stopMining();
             nextActionTick = ticks + delay.getValue().longValue();
         }
+        if (!packetMine.isEnabled()) packetMining.cancel(mc, sameMiningSession());
         target = next;
         updatedAt = mc.player.tickCount;
         if (rotations.isEnabled()) {
             MovementFix correction = movementFix.is("Off") ? MovementFix.OFF
                     : movementFix.is("Strict") ? MovementFix.STRICT : MovementFix.SILENT;
             smoothing.aim(next.aim.rotation, horizontalSpeed.getValue().floatValue(),
-                    verticalSpeed.getValue().floatValue(), prioritizeOverKillAura.isEnabled() ? 10 : -10, correction);
+                    verticalSpeed.getValue().floatValue(), 10, correction);
             RotationManager.advanceForPlacement();
         }
         if (ticks < nextActionTick) return;
@@ -202,8 +210,14 @@ public final class Fucker extends Module {
     /** Minecraft's idle attack path must not abort an automatic mining operation each tick. */
     public static boolean controlsBreaking() {
         Fucker module = ModuleManager.getInstance().getModule(Fucker.class);
-        return module != null && module.isEnabled() && module.target != null
-                && module.session == mc.player && module.sessionLevel == mc.level && module.canOperate()
+        return hasPriority() && module.canOperate();
+    }
+
+    /** Does not query combat targets, so KillAura can yield without a target-resolution cycle. */
+    public static boolean hasPriority() {
+        Fucker module = ModuleManager.getInstance().getModule(Fucker.class);
+        return module != null && module.isEnabled() && module.target != null && mc.player != null
+                && module.session == mc.player && module.sessionLevel == mc.level
                 && mc.player.tickCount - module.updatedAt >= 0 && mc.player.tickCount - module.updatedAt <= 1;
     }
 
@@ -213,8 +227,9 @@ public final class Fucker extends Module {
         if (module.attemptedAt == module.ticks || module.ticks < module.nextActionTick) return true;
         module.attemptedAt = module.ticks;
         Target current = module.target;
-        if (!module.breakable(current.pos, module.ownBedColor())
-                || !module.isEnemyBed(current.bed, module.ownBedColor())) {
+        int ownColor = module.ownBedColor();
+        if (!module.hasSelfBedIdentity(ownColor) || !module.breakable(current.pos, ownColor)
+                || !module.isEnemyBed(current.bed, ownColor)) {
             module.clearTarget();
             return false;
         }
@@ -224,6 +239,13 @@ public final class Fucker extends Module {
             // A short ray miss while walking/turning must not ABORT and restart
             // a valid block's accumulated progress. Invalid targets clear it above.
             return true;
+        }
+        if (module.packetMine.isEnabled() && module.packetMining.available(mc.level)) {
+            if (module.miningPos != null) {
+                mc.gameMode.stopDestroyBlock();
+                module.miningPos = null;
+            }
+            if (module.packetMining.tick(mc, current.pos, hit, module.ticks)) return true;
         }
         // stopDestroyBlock retains the old position. Resuming that position
         // requires a fresh START, not continueDestroyBlock's same-target branch.
@@ -261,19 +283,22 @@ public final class Fucker extends Module {
 
     private void resetSession() {
         clearTarget();
-        manualBed = null;
-        spawnPosition = null;
         ticks = nextActionTick = 0;
         attemptedAt = -1;
-        lastSelfBedMode = selfBed.getValue();
         markDown = clearDown = false;
+    }
+
+    private void synchronizeBedWorld() {
+        if (bedConnection == mc.getConnection() && bedLevel == mc.level) return;
+        bedConnection = mc.getConnection();
+        bedLevel = mc.level;
+        manualBed = null;
+        spawnPosition = null;
     }
 
     private void synchronizeSelfBedMode() {
         if (lastSelfBedMode.equals(selfBed.getValue())) return;
         clearTarget();
-        manualBed = null;
-        spawnPosition = null;
         lastSelfBedMode = selfBed.getValue();
     }
 
@@ -284,11 +309,19 @@ public final class Fucker extends Module {
     }
 
     private void stopMining() {
-        if (miningPos != null && session == mc.player && sessionLevel == mc.level && mc.gameMode != null) {
+        boolean sameSession = sameMiningSession();
+        packetMining.cancel(mc, sameSession);
+        if (miningPos != null && sameSession) {
             mc.gameMode.stopDestroyBlock();
         }
         miningPos = null;
         SilentHotbar.reset(this);
+    }
+
+    private boolean sameMiningSession() {
+        return mc.player != null && mc.player == session && mc.level != null && mc.level == sessionLevel
+                && mc.gameMode != null && mc.getConnection() != null && mc.getConnection() == bedConnection
+                && mc.getConnection().getConnection().isConnected();
     }
 
     private double effectiveRange() {
@@ -299,9 +332,10 @@ public final class Fucker extends Module {
         Vec3 eyes = mc.player.getEyePosition();
         double reach = effectiveRange();
         int ownColor = ownBedColor();
+        if (!hasSelfBedIdentity(ownColor)) return null;
         Target retained = validateTarget(target, eyes, reach, ownColor);
         if (retained != null && retained.direct) return retained;
-        List<BlockPos> beds = nearbyBeds(eyes, reach, ownColor, true);
+        List<BlockPos> beds = nearbyEnemyBeds(eyes, reach, ownColor);
         for (BlockPos bed : beds) {
             if (!breakable(bed, ownColor)) continue;
             Aim aim = findAim(bed, eyes, reach, throughWalls.isEnabled() && hasEntrance(bed));
@@ -339,7 +373,7 @@ public final class Fucker extends Module {
         return aim == null ? null : new Target(previous.bed, previous.pos, aim, previous.direct);
     }
 
-    private List<BlockPos> nearbyBeds(Vec3 eyes, double reach, int ownColor, boolean excludeSelf) {
+    private List<BlockPos> nearbyEnemyBeds(Vec3 eyes, double reach, int ownColor) {
         int radius = Mth.ceil(reach);
         BlockPos center = BlockPos.containing(eyes);
         List<BlockPos> beds = new ArrayList<>();
@@ -347,7 +381,7 @@ public final class Fucker extends Module {
                 center.offset(radius, radius, radius))) {
             if (!mc.level.hasChunkAt(pos)) continue;
             BlockState state = mc.level.getBlockState(pos);
-            if (!(state.getBlock() instanceof BedBlock) || excludeSelf && isSelfBed(pos, state, ownColor)
+            if (!(state.getBlock() instanceof BedBlock) || isSelfBed(pos, state, ownColor)
                     || shapeDistance(pos, eyes) > reach * reach) continue;
             beds.add(pos.immutable());
         }
@@ -551,7 +585,12 @@ public final class Fucker extends Module {
         var dye = mc.player.getItemBySlot(slot).get(DataComponents.DYED_COLOR);
         if (dye == null) return -1;
         int rgb = dye.rgb() & 0xFFFFFF;
-        if (!looseColor.isEnabled()) return rgb;
+        if (!looseColor.isEnabled()) {
+            for (DyeColor candidate : DyeColor.values()) {
+                if ((candidate.getTextureDiffuseColor() & 0xFFFFFF) == rgb) return rgb;
+            }
+            return -1;
+        }
         DyeColor closest = null;
         int bestDistance = Integer.MAX_VALUE;
         for (DyeColor candidate : DyeColor.values()) {
@@ -566,6 +605,15 @@ public final class Fucker extends Module {
             }
         }
         return closest == null ? -1 : closest.getTextureDiffuseColor() & 0xFFFFFF;
+    }
+
+    private boolean hasSelfBedIdentity(int ownColor) {
+        return switch (selfBed.getValue()) {
+            case "Manual" -> manualBed != null;
+            case "Color" -> ownColor >= 0;
+            case "SpawnLocation" -> spawnPosition != null;
+            default -> true;
+        };
     }
 
     private boolean isSelfBed(BlockPos pos, BlockState state, int ownColor) {
@@ -597,21 +645,24 @@ public final class Fucker extends Module {
             if (clear && !clearDown) {
                 manualBed = null;
                 clearTarget();
-                mc.player.displayClientMessage(Component.literal("Fucker: Self Bed cleared"), true);
+                mc.player.displayClientMessage(Component.literal("Fucker: Self Bed cleared; mining paused"), true);
             } else if (mark && !markDown) {
+                // The frame's hitResult can be aimed by a different module's silent rotation.
+                Vec3 eyes = mc.player.getEyePosition();
+                Vec3 end = eyes.add(mc.player.getLookAngle().scale(mc.player.blockInteractionRange()));
+                BlockHitResult hit = mc.level.clip(new ClipContext(eyes, end,
+                        ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, mc.player));
                 BlockPos selected = null;
-                if (mc.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK
+                if (hit.getType() == HitResult.Type.BLOCK
                         && mc.level.getBlockState(hit.getBlockPos()).getBlock() instanceof BedBlock) {
                     selected = hit.getBlockPos();
                 }
-                if (selected == null) {
-                    List<BlockPos> beds = nearbyBeds(mc.player.getEyePosition(), 16, -1, false);
-                    if (!beds.isEmpty()) selected = beds.getFirst();
+                if (selected != null) {
+                    manualBed = bedHead(selected, mc.level.getBlockState(selected));
+                    clearTarget();
                 }
-                manualBed = selected == null ? manualBed : bedHead(selected, mc.level.getBlockState(selected));
-                clearTarget();
                 mc.player.displayClientMessage(Component.literal(selected == null
-                        ? "Fucker: no bed within 16 blocks" : "Fucker: Self Bed marked"), true);
+                        ? "Fucker: aim at your bed before marking" : "Fucker: Self Bed marked"), true);
             }
         }
         markDown = mark;
@@ -621,15 +672,14 @@ public final class Fucker extends Module {
     /** Capture the old position on the game thread before the teleport is applied. */
     public static void observePositionBefore(ClientboundPlayerPositionPacket packet) {
         Fucker module = ModuleManager.getInstance().getModule(Fucker.class);
-        if (module == null || !module.isEnabled() || mc.player == null || mc.level == null) return;
-        module.synchronizeSession();
-        module.synchronizeSelfBedMode();
+        if (module == null || mc.player == null || mc.level == null) return;
+        module.synchronizeBedWorld();
         if (!module.selfBed.is("SpawnLocation")) return;
         Vec3 destination = PositionMoveRotation.calculateAbsolute(PositionMoveRotation.of(mc.player),
                 packet.change(), packet.relatives()).position();
         if (destination.distanceToSqr(mc.player.position()) > 16 * 16) {
             module.spawnPosition = destination;
-            module.clearTarget();
+            if (module.isEnabled()) module.clearTarget();
         }
     }
 
@@ -640,8 +690,12 @@ public final class Fucker extends Module {
                 || mc.player == null || mc.level == null || mc.options.hideGui || !module.canOperate()) return;
         VoxelShape shape = module.shape(module.target.pos);
         if (shape.isEmpty()) return;
-        float completed = module.progress.isEnabled() && module.miningPos != null && mc.gameMode != null
-                ? Math.clamp((mc.gameMode.getDestroyStage() + 1) / 10f, 0f, 1f) : 0f;
+        float completed = 0;
+        if (module.progress.isEnabled()) {
+            if (module.packetMining.isTracking(module.target.pos)) completed = module.packetMining.progress();
+            else if (module.miningPos != null && mc.gameMode != null)
+                completed = Math.clamp((mc.gameMode.getDestroyStage() + 1) / 10f, 0f, 1f);
+        }
         RenderUtils.drawWorldBox(event, shape.bounds().move(module.target.pos), module.color.getColor(), true,
                 completed > 0 ? completed : 1, completed > 0 ? 0.28f : 0.12f);
     }

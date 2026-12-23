@@ -6,6 +6,7 @@ import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
+import com.xybakaqaq.flowing.modules.impl.movement.Speed;
 import com.xybakaqaq.flowing.modules.impl.player.Scaffold;
 import com.xybakaqaq.flowing.modules.settings.BooleanSetting;
 import com.xybakaqaq.flowing.modules.settings.ModeSetting;
@@ -76,6 +77,8 @@ public final class Velocity extends Module {
     private final NumberSetting maxAttackCount = addSetting(new NumberSetting("MaxAttackCount", 3, 0, 20, 1));
     private final NumberSetting reduceHorizontal = addSetting(new NumberSetting("Horizontal", 0.6, 0, 1, 0.05));
     private final NumberSetting reduceVertical = addSetting(new NumberSetting("Vertical", 1, 0, 1, 0.05));
+    private final BooleanSetting duringSpeed = addSetting(new BooleanSetting("DuringSpeed", true));
+    private final NumberSetting pauseOnFlag = addSetting(new NumberSetting("PauseOnFlag", 0, 0, 20, 1));
     private final JumpResetState state = new JumpResetState();
     private LocalPlayer session;
     private int hitsUntilJump, ticksUntilJump;
@@ -86,6 +89,7 @@ public final class Velocity extends Module {
     private int remainingReduceAttacks;
     private int reduceUntilTick;
     private boolean reduceForwardInput;
+    private int pauseUntilTick;
 
     // All incoming-thread state is published by the client under this lock. Packet handlers
     // never inspect player/world state on Netty; even the local entity id is a cached value.
@@ -114,7 +118,7 @@ public final class Velocity extends Module {
         minAttackCount.linkMaximum(maxAttackCount);
         for (var setting : getSettings()) {
             if (setting == mode || setting == reduceHorizontal || setting == reduceVertical
-                    || setting == considerExplosion) continue;
+                    || setting == considerExplosion || setting == duringSpeed || setting == pauseOnFlag) continue;
             boolean lagSetting = setting == lagTimeMin || setting == lagTimeMax
                     || setting == lagJumpReset;
             boolean reduceSetting = setting == minAttackCount || setting == maxAttackCount;
@@ -128,6 +132,8 @@ public final class Velocity extends Module {
         maxHits.visibleWhen(() -> mode.is("JumpReset") && byHits.isEnabled());
         minTicks.visibleWhen(() -> mode.is("JumpReset") && byDelay.isEnabled() && !byHits.isEnabled());
         maxTicks.visibleWhen(() -> mode.is("JumpReset") && byDelay.isEnabled() && !byHits.isEnabled());
+        duringSpeed.inGroup("Not");
+        pauseOnFlag.inGroup("Pause");
     }
 
     @Override
@@ -153,6 +159,7 @@ public final class Velocity extends Module {
 
     private void reset() {
         session = mc.player;
+        pauseUntilTick = 0;
         state.reset();
         lastInputTick = Integer.MIN_VALUE;
         randomizeCooldown();
@@ -167,6 +174,22 @@ public final class Velocity extends Module {
         reduceForwardInput = false;
     }
 
+    /** All movement, motion and explosion modes share the same suppression rules. */
+    private boolean suspended() {
+        Speed speed = ModuleManager.getInstance().getModule(Speed.class);
+        return mc.player != null && mc.player.tickCount < pauseUntilTick
+                || duringSpeed.isEnabled() && speed != null && speed.isEnabled();
+    }
+
+    private void clearPendingActions() {
+        synchronized (queueLock) {
+            state.reset();
+            lastInputTick = Integer.MIN_VALUE;
+            resetReduce();
+            jumpWindowTicks = 0;
+        }
+    }
+
     @Override
     public boolean runsBeforeTick() {
         return true;
@@ -174,6 +197,7 @@ public final class Velocity extends Module {
 
     @Override
     public void onTick() {
+        if (suspended()) { clearPendingActions(); return; }
         if (!mode.is("Reduce")) return;
         reduceForwardInput = false;
         if (remainingReduceAttacks <= 0 || !canReduce() || mc.player.tickCount > reduceUntilTick
@@ -198,7 +222,7 @@ public final class Velocity extends Module {
     }
 
     private boolean canReduce() {
-        if (session != mc.player || mc.player == null || mc.level == null || mc.gameMode == null
+        if (suspended() || session != mc.player || mc.player == null || mc.level == null || mc.gameMode == null
                 || mc.screen != null || !mc.isWindowActive() || mc.getOverlay() != null
                 || !mc.player.isAlive() || mc.player.isSpectator() || mc.player.isPassenger()
                 || mc.player.getAbilities().flying || mc.player.isFallFlying()
@@ -245,6 +269,7 @@ public final class Velocity extends Module {
         synchronized (module.queueLock) {
             if (!module.synchronizeSession()) return;
         }
+        if (module.suspended()) { module.clearPendingActions(); return; }
         if (module.mode.is("Simple")) {
             // Vanilla has just replaced the local player's velocity with the packet's motion.
             mc.player.setDeltaMovement(mc.player.getDeltaMovement().multiply(
@@ -270,6 +295,7 @@ public final class Velocity extends Module {
     public static void correctInput(ClientInput input) {
         Velocity module = ModuleManager.getInstance().getModule(Velocity.class);
         if (module == null || !module.isEnabled()) return;
+        if (module.suspended()) { module.clearPendingActions(); return; }
         if (module.mode.is("Lag")) {
             module.correctLagInput(input);
             return;
@@ -341,6 +367,7 @@ public final class Velocity extends Module {
         synchronized (module.queueLock) {
             if (!module.synchronizeSession()) return;
             module.publishLagSettings();
+            if (module.suspended()) module.clearPendingActions();
             if (!module.lagActive) {
                 module.flushQueue(false);
                 return;
@@ -359,7 +386,12 @@ public final class Velocity extends Module {
         if (module == null || !mc.isSameThread()) return;
         synchronized (module.queueLock) {
             if (!module.synchronizeSession()) return;
-            if (module.isEnabled() && module.mode.is("Simple") && module.considerExplosion.isEnabled()
+            if (module.isEnabled() && packet instanceof ClientboundPlayerPositionPacket
+                    && mc.player.tickCount >= module.pauseUntilTick)
+                module.pauseUntilTick = mc.player.tickCount + module.pauseOnFlag.getValue().intValue();
+            boolean suspended = module.suspended();
+            if (suspended) module.clearPendingActions();
+            if (module.isEnabled() && !suspended && module.mode.is("Simple") && module.considerExplosion.isEnabled()
                     && packet instanceof ClientboundExplodePacket explosion) {
                 // Explosion motion is additive. Scale only its impulse, preserving existing
                 // movement as well as vanilla's sound, particles and other explosion effects.
@@ -371,7 +403,7 @@ public final class Velocity extends Module {
             }
             if (module.mode.is("Reduce") && module.mustFlush(packet)) {
                 module.resetReduce();
-            } else if (module.isEnabled() && module.mode.is("Reduce")
+            } else if (module.isEnabled() && !suspended && module.mode.is("Reduce")
                     && packet instanceof ClientboundDamageEventPacket damage
                     && damage.entityId() == mc.player.getId() && mc.player.isAlive()) {
                 module.damageTick = mc.player.tickCount;
@@ -383,7 +415,7 @@ public final class Velocity extends Module {
 
     private void correctLagInput(ClientInput input) {
         synchronized (queueLock) {
-            if (!synchronizeSession() || input != mc.player.input || jumpWindowTicks == 0
+            if (!synchronizeSession() || suspended() || input != mc.player.input || jumpWindowTicks == 0
                     || !lagJumpReset.isEnabled() || InvMove.shouldDisableSprint()
                     || !mc.player.isAlive() || !mc.player.onGround() || !mc.player.isSprinting()) return;
             Input keys = input.keyPresses;
@@ -454,6 +486,8 @@ public final class Velocity extends Module {
         ClientPacketListener listener = mc.getConnection();
         if (listener != ownerListener || mc.player != ownerPlayer || mc.level != ownerLevel) {
             clearLag();
+            pauseUntilTick = 0;
+            state.reset();
             resetReduce();
             ownerListener = listener;
             ownerConnection = listener != null ? listener.getConnection() : null;
@@ -479,7 +513,7 @@ public final class Velocity extends Module {
     }
 
     private void publishLagSettings() {
-        lagActive = isEnabled() && mode.is("Lag") && sameSession() && ownerPlayer.isAlive();
+        lagActive = isEnabled() && mode.is("Lag") && sameSession() && ownerPlayer.isAlive() && !suspended();
         explosionsActive = considerExplosion.isEnabled();
         int a = lagTimeMin.getValue().intValue(), b = lagTimeMax.getValue().intValue();
         minLagTicks = Math.min(a, b);

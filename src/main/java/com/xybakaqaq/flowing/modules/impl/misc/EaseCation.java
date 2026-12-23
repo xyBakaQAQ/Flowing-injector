@@ -1,6 +1,7 @@
 package com.xybakaqaq.flowing.modules.impl.misc;
 
 import java.util.List;
+import java.util.UUID;
 
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
@@ -9,6 +10,8 @@ import com.xybakaqaq.flowing.modules.settings.ModeSetting;
 import com.xybakaqaq.flowing.modules.settings.StringSetting;
 import com.xybakaqaq.flowing.patch.EaseCation.Cosmetics;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
+import net.minecraft.client.multiplayer.PlayerInfo;
+import net.minecraft.client.resources.PlayerSkin;
 
 /** Client-only cosmetic controls for EC's already loaded ViaBedrock resources. */
 public final class EaseCation extends Module {
@@ -33,7 +36,7 @@ public final class EaseCation extends Module {
     });
 
     public EaseCation() {
-        super("EaseCation", "Control other players' cosmetics and wear loaded costumes locally", Category.MISC);
+        super("EaseCation", "Hide other players' cosmetics and wear loaded costumes locally", Category.MISC);
     }
 
     @Override
@@ -46,9 +49,23 @@ public final class EaseCation extends Module {
         clearRuntime();
     }
 
-    public Object renderer(EntityRenderDispatcher dispatcher, Object original, Object subject) {
-        return !isEnabled() ? original
-                : cosmetics.renderer(dispatcher, original, subject, othersCosmetics.isEnabled(), costume.getValue());
+    public Object renderer(EntityRenderDispatcher dispatcher, Object original, Object subject, boolean nicknameSkin) {
+        return !isEnabled() && !nicknameSkin ? original
+                : cosmetics.renderer(dispatcher, original, subject, hidesOthers(),
+                        isEnabled() ? costume.getValue() : "Off", nicknameSkin);
+    }
+
+    public PlayerSkin baseSkin(PlayerInfo info, PlayerSkin original) {
+        if (hidesOthers()) cosmetics.rememberSkin(info.getProfile().getId(), original);
+        return original;
+    }
+
+    public PlayerSkin skin(UUID uuid, PlayerSkin original) {
+        return hidesOthers() ? cosmetics.skin(uuid, original) : original;
+    }
+
+    private boolean hidesOthers() {
+        return isEnabled() && othersCosmetics.isEnabled();
     }
 
     public void clearRuntime() {
