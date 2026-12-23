@@ -753,7 +753,7 @@ public final class ConfigManager {
             throw new IllegalArgumentException("Expected a string");
         }
         String text = value.getAsString();
-        if (setting instanceof ModeSetting mode && !mode.getModes().contains(text)) {
+        if (setting instanceof ModeSetting mode && !mode.isValid(text)) {
             throw new IllegalArgumentException("Unknown setting mode");
         }
         if (setting instanceof StringSetting string && !string.isValid(text)) {

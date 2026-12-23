@@ -12,8 +12,16 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 
 import com.mojang.authlib.GameProfile;
+import com.mojang.authlib.properties.Property;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.PlayerInfo;
 import net.minecraft.client.player.AbstractClientPlayer;
@@ -24,7 +32,6 @@ import net.minecraft.network.chat.Style;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.util.FormattedCharSink;
 import net.minecraft.util.StringDecomposer;
-import net.minecraft.world.level.block.entity.SkullBlockEntity;
 
 import com.xybakaqaq.flowing.modules.Category;
 import com.xybakaqaq.flowing.modules.Module;
@@ -448,6 +455,8 @@ public final class Nickname extends Module {
 
     /** Loads the nickname account's skin asynchronously and changes only the local display. */
     private static final class SkinResolver {
+        private static final HttpClient HTTP = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(5)).build();
         private static final long DEBOUNCE_NANOS = 750_000_000L;
         private static final int CACHE_SIZE = 32;
         private final Nickname module;
@@ -554,9 +563,13 @@ public final class Nickname extends Module {
 
         private static CompletableFuture<Optional<PlayerSkin>> load(Minecraft mc, String id) {
             try {
-                // Vanilla resolves the name and fetches its full profile on background executors.
-                // SkinManager schedules texture registration on the game's own render executor.
-                return SkullBlockEntity.fetchGameProfile(id).thenComposeAsync(profile -> {
+                // Query the online account directly, independently of the current server's offline profile cache.
+                return json("https://api.minecraftservices.com/minecraft/profile/lookup/name/" + id)
+                        .thenCompose(account -> {
+                            String uuid = account.get("id").getAsString();
+                            if (!uuid.matches("[0-9a-fA-F]{32}")) throw new IllegalArgumentException("Invalid Mojang UUID");
+                            return json("https://sessionserver.mojang.com/session/minecraft/profile/" + uuid + "?unsigned=false");
+                        }).thenApply(SkinResolver::onlineProfile).thenComposeAsync(profile -> {
                     if (profile.isEmpty() || !hasTextures(profile.get())) {
                         return CompletableFuture.<Optional<PlayerSkin>>completedFuture(Optional.empty());
                     }
@@ -565,6 +578,31 @@ public final class Nickname extends Module {
             } catch (RuntimeException failure) {
                 return CompletableFuture.completedFuture(Optional.empty());
             }
+        }
+
+        private static CompletableFuture<JsonObject> json(String url) {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(8))
+                    .header("Accept", "application/json").header("User-Agent", "Flowing/1.21.8").GET().build();
+            return HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenApply(response -> {
+                if (response.statusCode() != 200) throw new IllegalStateException("Mojang lookup HTTP " + response.statusCode());
+                return JsonParser.parseString(response.body()).getAsJsonObject();
+            });
+        }
+
+        private static Optional<GameProfile> onlineProfile(JsonObject response) {
+            String id = response.get("id").getAsString();
+            if (!id.matches("[0-9a-fA-F]{32}")) return Optional.empty();
+            UUID uuid = UUID.fromString(id.substring(0, 8) + "-" + id.substring(8, 12) + "-"
+                    + id.substring(12, 16) + "-" + id.substring(16, 20) + "-" + id.substring(20));
+            GameProfile profile = new GameProfile(uuid, response.get("name").getAsString());
+            for (var entry : response.getAsJsonArray("properties")) {
+                JsonObject property = entry.getAsJsonObject();
+                if ("textures".equals(property.get("name").getAsString()) && property.has("signature")) {
+                    profile.getProperties().put("textures", new Property("textures",
+                            property.get("value").getAsString(), property.get("signature").getAsString()));
+                }
+            }
+            return hasTextures(profile) ? Optional.of(profile) : Optional.empty();
         }
 
         private static boolean hasTextures(GameProfile profile) {

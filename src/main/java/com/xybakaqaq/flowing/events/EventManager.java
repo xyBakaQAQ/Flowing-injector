@@ -1,10 +1,14 @@
 package com.xybakaqaq.flowing.events;
 
 import java.util.function.Function;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
 import net.neoforged.neoforge.common.NeoForge;
 
 import com.xybakaqaq.flowing.modules.ModuleManager;
 import com.xybakaqaq.flowing.modules.impl.misc.Nickname;
+import com.xybakaqaq.flowing.modules.impl.misc.EaseCation;
+import com.xybakaqaq.flowing.modules.impl.player.FastPlace;
 import com.xybakaqaq.flowing.modules.impl.render.ESP;
 import com.xybakaqaq.flowing.modules.impl.render.FreeLook;
 import com.xybakaqaq.flowing.network.PacketInterceptor;
@@ -34,6 +38,15 @@ public final class EventManager {
         if (initialized) return;
         nickname = ModuleManager.getInstance().getModule(Nickname.class);
         RuntimeRotationHooks.install();
+        EaseCation easeCation = ModuleManager.getInstance().getModule(EaseCation.class);
+        System.getProperties().put("flowing.callback.easecation.renderer", (Function<Object, Object>) value -> {
+            Object[] arguments = (Object[]) value;
+            return easeCation.renderer((EntityRenderDispatcher) arguments[0], arguments[1], arguments[2]);
+        });
+        System.getProperties().put("flowing.callback.fastplace.delay", (Function<Object, Object>) value -> {
+            Object[] arguments = (Object[]) value;
+            return FastPlace.useDelay((Minecraft) arguments[0], (Integer) arguments[1]);
+        });
         System.getProperties().put("flowing.callback.hud.statusHeight", (Function<Object, Object>) value -> {
             Object[] arguments = (Object[]) value;
             return (Integer) arguments[1] + Hotbar.statusOffset();
@@ -57,6 +70,7 @@ public final class EventManager {
     }
 
     public static void unregister() {
+        ModuleManager.getInstance().getModule(EaseCation.class).clearRuntime();
         Hotbar.clear();
         NameTagsRenderer.clear();
         ChamsRenderer.close();

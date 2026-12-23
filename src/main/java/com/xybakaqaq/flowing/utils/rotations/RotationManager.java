@@ -96,6 +96,15 @@ public final class RotationManager {
         return lastSent;
     }
 
+    /** Release only the requesting module's prepared angle while preserving actual packet history. */
+    public static void release(RotationSmoothing owner) {
+        if (target != null && targetSmoothing != owner) return;
+        if (activeSmoothing != owner && targetSmoothing != owner) return;
+        Rotation delivered = lastSent;
+        reset();
+        lastSent = delivered;
+    }
+
     /** Start a low-priority correction reset only when no module owns this tick's rotation. */
     public static boolean startFromServerCorrection(Rotation rotation) {
         if (target != null || advancedForPlacement) return false;

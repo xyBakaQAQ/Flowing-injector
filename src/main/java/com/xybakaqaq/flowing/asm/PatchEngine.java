@@ -121,6 +121,19 @@ public final class PatchEngine {
 
     private static void weave(MethodNode method, Hook hook, String targetOwner) {
         boolean weaveGate = hook.module().startsWith("prop:");
+        if (hook.callback().startsWith("prop-result:")) {
+            if (hook.at() != Inject.At.RETURN || !hook.invoke().isEmpty() || !hook.field().isEmpty()
+                    || Type.getReturnType(method.desc).equals(Type.VOID_TYPE)) {
+                throw new IllegalStateException("Result callback requires a non-void method return target");
+            }
+            for (AbstractInsnNode node : method.instructions.toArray()) {
+                if (node.getOpcode() >= Opcodes.IRETURN && node.getOpcode() <= Opcodes.ARETURN) {
+                    method.instructions.insertBefore(node, RuntimePatchEngine.propertyResultCallback(method,
+                            hook.callback().substring("prop-result:".length())));
+                }
+            }
+            return;
+        }
         if (hook.callback().startsWith("prop-argument:")) {
             if (hook.at() != Inject.At.HEAD || !hook.invoke().isEmpty() || !hook.field().isEmpty()) {
                 throw new IllegalStateException("Argument callback requires a method head target");

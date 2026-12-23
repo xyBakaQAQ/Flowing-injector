@@ -28,7 +28,7 @@ public final class ScaffoldGeometry {
     public static List<BlockPos> routeTargets(Vec3 predicted, int blockY, ScaffoldMovementPlanner.Line line, int radius) {
         BlockPos base = BlockPos.containing(predicted.x, blockY, predicted.z);
         List<BlockPos> targets = new ArrayList<>();
-        for (int dy = 0; dy >= -1; dy--) {
+        for (int dy = 0; dy >= -2; dy--) {
             for (int dx = -radius; dx <= radius; dx++) {
                 for (int dz = -radius; dz <= radius; dz++) targets.add(base.offset(dx, dy, dz));
             }
@@ -36,8 +36,7 @@ public final class ScaffoldGeometry {
         Vec3 reference = predicted;
         targets.sort(Comparator.<BlockPos>comparingDouble(pos -> {
             Vec3 center = Vec3.atCenterOf(pos);
-            if (line == null) return center.distanceToSqr(reference);
-            return line.distanceSquared(center);
+            return center.distanceToSqr(reference) + (line == null ? 0 : line.distanceSquared(center) * 0.25);
         }).thenComparingDouble(pos -> Vec3.atCenterOf(pos).distanceToSqr(reference))
                 .thenComparingInt(BlockPos::getX).thenComparingInt(BlockPos::getZ));
         return targets;
@@ -48,15 +47,17 @@ public final class ScaffoldGeometry {
         BlockPos base = BlockPos.containing(position.x, blockY, position.z);
         Vec3 next = position.add(velocity.x, 0, velocity.z);
         Vec3 afterNext = position.add(velocity.x * 2, 0, velocity.z * 2);
+        Vec3 later = position.add(velocity.x * 4, 0, velocity.z * 4);
         List<BlockPos> targets = new ArrayList<>();
-        for (int dy = 0; dy >= -1; dy--) {
+        for (int dy = 0; dy >= -3; dy--) {
             for (int dx = -radius; dx <= radius; dx++) {
                 for (int dz = -radius; dz <= radius; dz++) targets.add(base.offset(dx, dy, dz));
             }
         }
         targets.sort(Comparator.<BlockPos>comparingInt(pos -> {
             if (pos.getY() + 1 > position.y + 1.0E-7) return 2;
-            return rescueOverlap(pos, position, next, afterNext, halfWidth) > 1.0E-7 ? 0 : 1;
+            return Math.max(rescueOverlap(pos, position, next, afterNext, halfWidth),
+                    footOverlap(pos, later, halfWidth) * 0.25) > 1.0E-7 ? 0 : 1;
         }).thenComparingInt(pos -> -pos.getY())
                 .thenComparingDouble(pos -> -rescueOverlap(pos, position, next, afterNext, halfWidth))
                 .thenComparingDouble(pos -> Math.min(horizontalDistanceSquared(pos, position),

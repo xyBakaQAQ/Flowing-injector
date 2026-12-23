@@ -57,12 +57,10 @@ public final class ScaffoldPlacementSearch {
     public static Plan findRescue(BlockGetter world, Vec3 position, Vec3 velocity, Vec3 eyes, int blockY,
                                   double halfWidth, Rotation reference, String mode, CollisionContext collision,
                                   double reach, int scanRange, Predicate<BlockPos> allowedTarget,
-                                  BiPredicate<BlockPos, BlockHitResult> allowedClick, Predicate<Plan> canReach) {
+                                  BiPredicate<BlockPos, BlockHitResult> allowedClick) {
         Blocks blocks = blocks(world, collision);
         List<BlockPos> targets = ScaffoldGeometry.rescueTargets(position, velocity, blockY, halfWidth, Math.max(2, scanRange));
-        Plan ready = findTargets(blocks, eyes, null, reference, mode, reach, targets, false,
-                allowedTarget, allowedClick, canReach);
-        return ready != null ? ready : findTargets(blocks, eyes, null, reference, mode, reach, targets, false,
+        return findTargets(blocks, eyes, null, reference, mode, reach, targets, false,
                 allowedTarget, allowedClick, plan -> true);
     }
 

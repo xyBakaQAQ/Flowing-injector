@@ -19,6 +19,7 @@ import com.xybakaqaq.flowing.modules.impl.combat.Teams;
 import com.xybakaqaq.flowing.modules.impl.combat.Trigger;
 import com.xybakaqaq.flowing.modules.impl.combat.Velocity;
 import com.xybakaqaq.flowing.modules.impl.misc.Nickname;
+import com.xybakaqaq.flowing.modules.impl.misc.EaseCation;
 import com.xybakaqaq.flowing.modules.impl.misc.Debug;
 import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
 import com.xybakaqaq.flowing.modules.impl.movement.SafeWalk;
@@ -29,6 +30,8 @@ import com.xybakaqaq.flowing.modules.impl.player.AutoTool;
 import com.xybakaqaq.flowing.modules.impl.player.BlockIn;
 import com.xybakaqaq.flowing.modules.impl.player.Eagle;
 import com.xybakaqaq.flowing.modules.impl.player.Fucker;
+import com.xybakaqaq.flowing.modules.impl.player.FastPlace;
+import com.xybakaqaq.flowing.modules.impl.player.GhostHand;
 import com.xybakaqaq.flowing.modules.impl.player.InventoryHelper;
 import com.xybakaqaq.flowing.modules.impl.player.NoRotateSet;
 import com.xybakaqaq.flowing.modules.impl.player.AntiFireballs;
@@ -88,6 +91,8 @@ public class ModuleManager {
         register(new SafeWalk());
         register(new Scaffold());
         register(new AutoPlace());
+        register(new FastPlace());
+        register(new GhostHand());
         register(new AutoTool());
         register(new BlockIn());
         register(new Fucker());
@@ -98,6 +103,7 @@ public class ModuleManager {
         register(new HideArmor());
         register(new FreeLook());
         register(new Nickname());
+        register(new EaseCation());
         register(new Debug());
         modulesByCategory.replaceAll((category, group) -> List.copyOf(group));
     }

@@ -6,6 +6,10 @@ import com.xybakaqaq.flowing.asm.annotation.Patch;
 /** Camera and picking hook metadata; rotation snapshots live in RuntimeRotationHooks. */
 @Patch("net.minecraft.client.renderer.GameRenderer")
 public class GameRendererPatch {
+    @Inject(method = "pick", desc = "(Lnet/minecraft/world/entity/Entity;DDF)Lnet/minecraft/world/phys/HitResult;",
+            at = Inject.At.RETURN, callback = "prop-result:flowing.callback.ghosthand.pick", returnValue = "")
+    public static void ghostHandPick() {}
+
 
     /**
      * NoHurtCam: skip the hurt camera tilt entirely. Gated on the

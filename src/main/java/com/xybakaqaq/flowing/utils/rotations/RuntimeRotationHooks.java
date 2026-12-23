@@ -17,6 +17,7 @@ import com.xybakaqaq.flowing.modules.impl.player.InventoryHelper;
 import com.xybakaqaq.flowing.modules.impl.player.NoRotateSet;
 import com.xybakaqaq.flowing.modules.impl.player.Fucker;
 import com.xybakaqaq.flowing.modules.impl.player.Scaffold;
+import com.xybakaqaq.flowing.modules.impl.player.GhostHand;
 import com.xybakaqaq.flowing.modules.impl.render.ClickGUI;
 import com.xybakaqaq.flowing.modules.impl.render.FreeLook;
 import com.xybakaqaq.flowing.utils.combat.CombatTarget;
@@ -50,6 +51,16 @@ public final class RuntimeRotationHooks {
     private RuntimeRotationHooks() {}
 
     public static void install() {
+        bind("speed", "jumpPower", value -> {
+            Object[] arguments = (Object[]) value;
+            return Speed.jumpPower((LivingEntity) arguments[0], ((Number) arguments[1]).floatValue());
+        });
+        bind("speed", "tickLength", value -> Speed.tickLength(((Number) ((Object[]) value)[1]).floatValue()));
+        bind("ghosthand", "pick", value -> {
+            Object[] arguments = (Object[]) value;
+            return GhostHand.pick((net.minecraft.world.phys.HitResult) arguments[1], (Entity) arguments[2],
+                    ((Number) arguments[5]).floatValue());
+        });
         bind("sprint", "forwardImpulse", value -> {
             Object[] arguments = (Object[]) value;
             return Sprint.forwardImpulse((ClientInput) arguments[0], ((Number) arguments[1]).floatValue());
@@ -173,6 +184,7 @@ public final class RuntimeRotationHooks {
         bind("net.minecraft.client.player.KeyboardInput", "correctMovementInput", RuntimeRotationHooks::correctInput);
         bind("net.minecraft.client.multiplayer.ClientPacketListener", "observeMotion", value -> {
             Velocity.observeMotion((ClientboundSetEntityMotionPacket) value);
+            Speed.observeMotion((ClientboundSetEntityMotionPacket) value);
             Velocity.afterIncoming((Packet<?>) value);
             FakeLag.onIncoming((Packet<?>) value);
             return false;

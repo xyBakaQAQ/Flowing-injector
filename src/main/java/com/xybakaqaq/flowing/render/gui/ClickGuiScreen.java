@@ -1056,7 +1056,7 @@ public class ClickGuiScreen extends UiScreen {
             UiShapes.roundedRect(g, boxX, boxY, boxWidth, 16, 2, open ? selectedColor : sidebarColor);
             UiShapes.thinOutline(g, boxX, boxY, boxWidth, 16, 2, open ? accentColor : edgeColor);
             drawText(g, fitText(setting.getName(), Math.round(boxX - x - 10)), x + 6, y, h, subtextColor);
-            drawText(g, fitText(setting.getValue(), boxWidth - 18), boxX + 5, y, h, textColor);
+            drawText(g, fitText(setting.getDisplayName(setting.getValue()), boxWidth - 18), boxX + 5, y, h, textColor);
             int cx = boxX + boxWidth - 9;
             int cy = Math.round(y + h / 2f);
             float edgeY = cy + (open ? 1 : -1);
@@ -1064,7 +1064,7 @@ public class ClickGuiScreen extends UiScreen {
             float stroke = Math.max(0.65f, UiShapes.lineThickness(g));
             UiShapes.line(g, cx - 0.5f, edgeY, cx + 1.5f, tipY, stroke, mutedColor);
             UiShapes.line(g, cx + 1.5f, tipY, cx + 3.5f, edgeY, stroke, mutedColor);
-            hint(g, setting.getName() + ": " + setting.getValue()
+            hint(g, setting.getName() + ": " + setting.getDisplayName(setting.getValue())
                     + "\nLeft click to cycle. Right click to choose from the list.");
         }
 
@@ -1115,8 +1115,8 @@ public class ClickGuiScreen extends UiScreen {
             if (!selected && index == activeModeIndex && hover.value() <= 0.01f) {
                 UiShapes.roundedRect(g, x + 4, y + 1, w - 8, h - 2, 2f, hoverColor);
             }
-            drawText(g, fitText(mode, Math.round(w - 24)), x + 14, y, h, selected ? accentColor : subtextColor);
-            hint(g, mode);
+            drawText(g, fitText(setting.getDisplayName(mode), Math.round(w - 24)), x + 14, y, h, selected ? accentColor : subtextColor);
+            hint(g, setting.getDisplayName(mode).equals(mode) ? mode : setting.getDisplayName(mode) + "\n" + mode);
         }
 
         @Override

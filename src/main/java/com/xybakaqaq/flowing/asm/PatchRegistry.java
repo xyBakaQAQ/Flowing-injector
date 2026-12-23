@@ -38,7 +38,9 @@ public final class PatchRegistry {
             resident("KeyboardHandlerPatch"),
             resident("EntityTurnPatch"),
             resident("GuiPatch"),
-            resident("ContextualBarRendererPatch")
+            resident("ContextualBarRendererPatch"),
+            resident("DeltaTrackerPatch"),
+            resident("EaseCation.EntityRenderDispatcherPatch")
     );
 
     private PatchRegistry() {}

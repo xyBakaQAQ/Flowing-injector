@@ -12,6 +12,10 @@ public final class ScaffoldRotationState {
         expiresAt = tick + ticksUntilReset;
     }
 
+    public void keep(int tick, int ticksUntilReset) {
+        if (held != null) expiresAt = tick + ticksUntilReset;
+    }
+
     public Rotation target(int tick, Rotation current, Rotation camera, double resetThreshold) {
         if (held == null) return null;
         if (tick < expiresAt) return held;

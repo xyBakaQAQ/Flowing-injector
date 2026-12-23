@@ -58,6 +58,8 @@ import com.xybakaqaq.flowing.modules.impl.combat.AimAssist;
 import com.xybakaqaq.flowing.modules.impl.combat.Criticals;
 import com.xybakaqaq.flowing.modules.impl.combat.Velocity;
 import com.xybakaqaq.flowing.modules.impl.movement.InvMove;
+import com.xybakaqaq.flowing.modules.impl.movement.Speed;
+import com.xybakaqaq.flowing.modules.impl.player.Scaffold;
 import com.xybakaqaq.flowing.modules.impl.player.InventoryHelper;
 import com.xybakaqaq.flowing.modules.impl.player.Fucker;
 import com.xybakaqaq.flowing.modules.impl.render.Animation;
@@ -154,6 +156,8 @@ public class ClientEvents {
     @SubscribeEvent
     public void onLivingJump(LivingEvent.LivingJumpEvent event) {
         Criticals.afterJump(event.getEntity());
+        Speed.afterJump(event.getEntity());
+        Scaffold.afterJump(event.getEntity());
     }
 
     // Route each chat-screen click to the topmost visible draggable component.

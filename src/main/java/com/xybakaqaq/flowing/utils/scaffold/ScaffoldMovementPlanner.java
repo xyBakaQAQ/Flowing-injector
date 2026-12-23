@@ -178,16 +178,18 @@ public final class ScaffoldMovementPlanner {
         }
         // Fit a bridge route once. Re-fitting the latest stair-step pair every
         // tick moves the lateral anchor and makes the correction chase itself.
-        if (!fittedRoute && placed.size() >= 2) {
+        boolean diagonal = Math.abs(direction.x) > 0.1 && Math.abs(direction.z) > 0.1;
+        if (!fittedRoute && placed.size() >= (diagonal ? 3 : 2)) {
             BlockPos last = placed.peekLast();
-            BlockPos before = placed.stream().skip(placed.size() - 2L).findFirst().orElseThrow();
+            BlockPos before = diagonal ? placed.peekFirst()
+                    : placed.stream().skip(placed.size() - 2L).findFirst().orElseThrow();
             Vec3 a = Vec3.atBottomCenterOf(before), b = Vec3.atBottomCenterOf(last);
             Vec3 previousDirection = b.subtract(a).multiply(1, 0, 1).normalize();
-            if (previousDirection.dot(direction) >= 0.5 && b.distanceToSqr(position) < 25) {
-                Vec3 projected = new Line(a, previousDirection).nearest(position);
+            if (previousDirection.dot(direction) >= 0.95 && b.distanceToSqr(position) < 25) {
+                Vec3 projected = new Line(a, direction).nearest(position);
                 anchor = new Vec3(projected.x, position.y, projected.z);
                 fittedRoute = true;
-            } else {
+            } else if (!diagonal) {
                 placed.clear();
                 placementOffsets.clear();
             }

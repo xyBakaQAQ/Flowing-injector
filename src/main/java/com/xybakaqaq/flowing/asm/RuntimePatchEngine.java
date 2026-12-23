@@ -168,6 +168,15 @@ public final class RuntimePatchEngine {
 
     /** Use a captured invocation receiver, or the target method's receiver when its local is negative. */
     public static InsnList propertyValueCallback(MethodNode method, String key, Type type, int receiverLocal) {
+        return propertyValueCallback(method, key, type, receiverLocal, false);
+    }
+
+    public static InsnList propertyResultCallback(MethodNode method, String key) {
+        return propertyValueCallback(method, key, Type.getReturnType(method.desc), -1, true);
+    }
+
+    private static InsnList propertyValueCallback(MethodNode method, String key, Type type,
+                                                  int receiverLocal, boolean includeArguments) {
         if (type.equals(Type.VOID_TYPE)) {
             throw new IllegalArgumentException("Value callback requires a non-void value");
         }
@@ -181,7 +190,8 @@ public final class RuntimePatchEngine {
         emitPropertyFunction(code, key, functionLocal, original);
         code.add(new VarInsnNode(Opcodes.ALOAD, functionLocal));
         code.add(new TypeInsnNode(Opcodes.CHECKCAST, "java/util/function/Function"));
-        code.add(new InsnNode(Opcodes.ICONST_2));
+        Type[] arguments = includeArguments ? Type.getArgumentTypes(method.desc) : new Type[0];
+        code.add(new LdcInsnNode(2 + arguments.length));
         code.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/Object"));
         code.add(new InsnNode(Opcodes.DUP));
         code.add(new InsnNode(Opcodes.ICONST_0));
@@ -193,6 +203,16 @@ public final class RuntimePatchEngine {
         code.add(new VarInsnNode(type.getOpcode(Opcodes.ILOAD), valueLocal));
         emitBox(code, type);
         code.add(new InsnNode(Opcodes.AASTORE));
+        int argumentLocal = (method.access & Opcodes.ACC_STATIC) == 0 ? 1 : 0;
+        for (int i = 0; i < arguments.length; i++) {
+            Type argument = arguments[i];
+            code.add(new InsnNode(Opcodes.DUP));
+            code.add(new LdcInsnNode(i + 2));
+            code.add(new VarInsnNode(argument.getOpcode(Opcodes.ILOAD), argumentLocal));
+            emitBox(code, argument);
+            code.add(new InsnNode(Opcodes.AASTORE));
+            argumentLocal += argument.getSize();
+        }
         code.add(new MethodInsnNode(Opcodes.INVOKEINTERFACE, "java/util/function/Function", "apply",
                 "(Ljava/lang/Object;)Ljava/lang/Object;", true));
         emitUnbox(code, type);
